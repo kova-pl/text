@@ -1,0 +1,238 @@
+//! Semantic HTML rendering with context-specific escaping.
+
+package x.text.export
+
+import common
+
+import std.collections.{Vec}
+import std.fmt.{fmt_i64}
+import std.text.{to_lower}
+import x.text.doc.{Block, BlockKind, Document, InlineContent, InlineSpan, Mark}
+
+fn html_control(text: String, offset: i64) -> bool {
+    let byte = at_byte(text, offset)
+    let next = at_byte(text, offset + 1)
+    return byte < 32 || byte == 127 || (byte == 194 && next >= 128 && next <= 159)
+}
+
+fn html_escape(text: String, attribute: bool) -> String {
+    let parts = Vec[String].create()
+    defer parts.destroy()
+    let mut start = 0
+    let mut offset = 0
+    while offset < text.len {
+        let width = scalar_width(text, offset)
+        let byte = at_byte(text, offset)
+        let replacement = if width == 0 { "�" }
+            else if html_control(text, offset) && byte != 9 && byte != 10 && byte != 13 { "�" }
+            else {
+                match byte {
+                    38 => "&amp;",
+                    60 => "&lt;",
+                    62 => "&gt;",
+                    34 => "&quot;",
+                    39 => "&#39;",
+                    9 => if attribute { "&#9;" } else { "" },
+                    10 => if attribute { "&#10;" } else { "" },
+                    13 => "&#13;",
+                    _ => "",
+                }
+            }
+        let end = offset + (if width == 0 { 1 } else { width })
+        if replacement != "" {
+            parts.push(raw_slice(text, start, offset))
+            parts.push(replacement)
+            start = end
+        }
+        offset = end
+    }
+    if start == 0 { return text }
+    parts.push(raw_slice(text, start, text.len))
+    return join_text(parts, "")
+}
+
+// Browsers discard some ASCII controls before resolving URLs. Reject them
+// before identifying a scheme, and quote the approved value as an attribute.
+fn html_url(url: String, image: bool) -> Option[String] {
+    let mut offset = 0
+    while offset < url.len {
+        let width = scalar_width(url, offset)
+        if width == 0 || html_control(url, offset) || at_byte(url, offset) == 92 { return None }
+        offset += width
+    }
+    let clean = trim_horizontal(url)
+    if clean == "" || token_at(clean, 0, "//") { return None }
+    offset = 0
+    while offset < clean.len {
+        let byte = at_byte(clean, offset)
+        if byte == 47 || byte == 35 || byte == 63 { break }
+        if byte == 58 {
+            let scheme = to_lower(raw_slice(clean, 0, offset))
+            if scheme != "http" && scheme != "https" && (image || scheme != "mailto") { return None }
+            break
+        }
+        offset += 1
+    }
+    return Some(html_escape(clean, true))
+}
+
+fn html_element(tag: String, body: String) -> String {
+    return "<" ++ tag ++ ">" ++ body ++ "</" ++ tag ++ ">"
+}
+
+fn html_span(span: InlineSpan) -> String {
+    let marks = span.marks()
+    let mut body = html_escape(span.text(), false)
+    if marks.contains(Mark.Code) { body = html_element("code", body) }
+    if marks.contains(Mark.InlineMath) { body = "<span class=\"math\">" ++ body ++ "</span>" }
+    if marks.contains(Mark.Highlight) { body = html_element("mark", body) }
+    if marks.contains(Mark.Strike) { body = html_element("del", body) }
+    if marks.contains(Mark.Italic) { body = html_element("em", body) }
+    if marks.contains(Mark.Bold) { body = html_element("strong", body) }
+    let tags = marks.tags()
+    defer tags.destroy()
+    for tag in tags { body = "<span data-tag=\"" ++ html_escape(tag, true) ++ "\">" ++ body ++ "</span>" }
+    let links = marks.links()
+    defer links.destroy()
+    for url in links {
+        if let Some(safe) = html_url(url, false) {
+            return "<a href=\"" ++ safe ++ "\">" ++ body ++ "</a>"
+        }
+    }
+    return body
+}
+
+fn html_inline(content: InlineContent) -> String {
+    let parts = Vec[String].with_capacity(content.span_count())
+    defer parts.destroy()
+    let mut index = 0
+    while index < content.span_count() {
+        let span = content.span(index) orelse { break }
+        parts.push(html_span(span))
+        index += 1
+    }
+    return join_text(parts, "")
+}
+
+fn html_children(block: Block) -> String {
+    let parts = Vec[String].with_capacity(block.child_count())
+    defer parts.destroy()
+    let mut index = 0
+    while index < block.child_count() {
+        let child = block.child(index) orelse { break }
+        parts.push(html_block(child))
+        index += 1
+    }
+    return join_text(parts, "\n")
+}
+
+fn html_list(block: Block, kind: BlockKind) -> String {
+    let parts = Vec[String].create()
+    defer parts.destroy()
+    let tag = if kind == BlockKind.OrderedList { "ol" } else { "ul" }
+    parts.push(if kind == BlockKind.TaskList { "<ul class=\"task-list\">" } else { "<" ++ tag ++ ">" })
+    let mut index = 0
+    let count = block.child_count()
+    while index < count || (count == 0 && index == 0) {
+        let item = if count == 0 { block } else { block.child(index) orelse { break } }
+        let content = item.inline()
+        let (checked, body) = if kind == BlockKind.TaskList { task_body(content) } else { (false, content) }
+        let marker = if kind != BlockKind.TaskList { "" }
+            else if checked { "<input type=\"checkbox\" disabled checked> " }
+            else { "<input type=\"checkbox\" disabled> " }
+        let children = html_children(item)
+        parts.push(html_element("li", marker ++ html_inline(body) ++ children))
+        index += 1
+    }
+    parts.push("</" ++ tag ++ ">")
+    return join_text(parts, "\n")
+}
+
+fn html_table(table: Block, rows: i64, columns: i64) -> String {
+    if rows == 0 || columns == 0 || !table_grid_fits(table, rows, columns) { return "<table></table>" }
+    let parts = Vec[String].create()
+    defer parts.destroy()
+    parts.push("<table>")
+    let mut row = 0
+    while row < rows {
+        if row == 0 { parts.push("<thead>") }
+        if row == 1 { parts.push("<tbody>") }
+        parts.push("<tr>")
+        let mut column = 0
+        while column < columns {
+            let cell = html_inline(cell_inline(table, columns, row, column))
+            parts.push(if row == 0 { "<th scope=\"col\">" ++ cell ++ "</th>" } else { html_element("td", cell) })
+            column += 1
+        }
+        parts.push("</tr>")
+        if row == 0 { parts.push("</thead>") }
+        row += 1
+    }
+    if rows > 1 { parts.push("</tbody>") }
+    parts.push("</table>")
+    return join_text(parts, "\n")
+}
+
+fn html_figure(block: Block, source: String, caption: String) -> String {
+    let inline = block.inline().text()
+    let alt = if inline == "" { caption } else { inline }
+    let safe = html_url(source, true) orelse ""
+    let image = if safe != "" {
+        "<img src=\"" ++ safe ++ "\" alt=\"" ++ html_escape(alt, true) ++ "\">"
+    } else if inline != "" { html_element("span", html_escape(inline, false)) } else { "" }
+    let label = if caption == "" { "" } else { html_element("figcaption", html_escape(caption, false)) }
+    return html_element("figure", image ++ label)
+}
+
+fn html_block(block: Block) -> String {
+    let inline = block.inline()
+    let kind = block.kind()
+    return match kind {
+        BlockKind.Paragraph => html_element("p", html_inline(inline)) ++ html_children(block),
+        BlockKind.Heading(level) => html_element("h" ++ fmt_i64(level), html_inline(inline)) ++ html_children(block),
+        BlockKind.CodeFence(language) => {
+            let info = if language == "" { "" } else { " class=\"language-" ++ html_escape(language, true) ++ "\"" }
+            "<pre><code" ++ info ++ ">" ++ html_escape(inline.text(), false) ++ "</code></pre>"
+        },
+        BlockKind.MathBlock => "<div class=\"math\">" ++ html_escape(inline.text(), false) ++ "</div>",
+        BlockKind.Quote => {
+            let body = if inline.span_count() == 0 { "" } else { html_element("p", html_inline(inline)) }
+            html_element("blockquote", body ++ html_children(block))
+        },
+        BlockKind.Callout => {
+            let body = if inline.span_count() == 0 { "" } else { html_element("header", html_inline(inline)) }
+            "<aside class=\"callout\">" ++ body ++ html_children(block) ++ "</aside>"
+        },
+        BlockKind.BulletList => html_list(block, kind),
+        BlockKind.OrderedList => html_list(block, kind),
+        BlockKind.TaskList => html_list(block, kind),
+        BlockKind.ThematicBreak => "<hr>",
+        BlockKind.Table(rows, columns) => html_table(block, rows, columns),
+        BlockKind.Figure(source, caption) => html_figure(block, source, caption),
+    }
+}
+
+// Export block HTML suitable for insertion in an HTML body, or a complete
+// HTML5 document. Resource URLs allow relative paths, HTTP(S), and mailto
+// links. Frontmatter is retained in Document and omitted from HTML.
+pub fn export_html(document: Document, standalone: bool) -> String {
+    let parts = Vec[String].with_capacity(document.root_count())
+    defer parts.destroy()
+    let mut title = ""
+    let mut index = 0
+    while index < document.root_count() {
+        let block = document.root(index) orelse { break }
+        if !is_frontmatter_block(block) {
+            parts.push(html_block(block))
+            if standalone && title == "" {
+                if let BlockKind.Heading(_) = block.kind() { title = block.inline().text() }
+            }
+        }
+        index += 1
+    }
+    let body = join_text(parts, "\n")
+    if !standalone { return body }
+    let heading = if title == "" { "Document" } else { html_escape(title, false) }
+    return "<!doctype html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<title>" ++ heading ++
+        "</title>\n</head>\n<body>\n<main>\n" ++ body ++ "\n</main>\n</body>\n</html>\n"
+}

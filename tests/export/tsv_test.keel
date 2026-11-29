@@ -1,0 +1,105 @@
+//! Rectangular TSV and immutable cell-range paste tests.
+
+package tests.export.tsv
+
+import std.text.{byte_slice}
+import x.text.doc.{Block, BlockKind, Document, InlineContent, Mark, NodeId, Selection, TextPosition}
+import x.text.export.{export_table_tsv, export_tsv, import_markdown, import_tsv, import_tsv_into}
+
+test "TSV round-trips tabs, CRLF, newlines, quotes, UTF-8, and NUL" { tsv_round_trip() }
+test "TSV exports reversed cell corners and pastes an exact rectangular range" { tsv_cell_range() }
+test "TSV whole-table paste resizes and sparse cell paste preserves IDs" { tsv_table_paste() }
+test "TSV rejects malformed data and invalid selections" { tsv_recovery() }
+
+fn tsv_round_trip() {
+    let source = "ordinary\t\"with\ttab\"\t\"line\r\nbreak\"\r\n" ++
+        "\"say \"\"hi\"\"\"\t文\0末\t"
+    let doc = import_tsv(source) orelse { return assert_msg(false, "TSV imports") }
+    let table = doc.root(0) orelse { return assert_msg(false, "table root") }
+    assert_msg(table.kind() == BlockKind.Table(2, 3), "grid dimensions")
+    let multiline = table.child(2) orelse { return assert_msg(false, "multiline cell") }
+    let zero = table.child(4) orelse { return assert_msg(false, "cell with NUL") }
+    assert_eq(multiline.inline().text(), "line\r\nbreak")
+    assert_eq(zero.inline().text(), "文\0末")
+    assert_eq(export_table_tsv(table) orelse "", source)
+    assert_eq(export_tsv(doc, Selection.Node(table.id())) orelse "", source)
+    let blank = import_tsv("\"\"\n") orelse { return assert_msg(false, "single empty field") }
+    let blank_table = blank.root(0) orelse { return assert_msg(false, "blank table") }
+    assert_msg(blank_table.kind() == BlockKind.Table(1, 1), "empty cell keeps its row")
+    assert_eq(export_table_tsv(blank_table) orelse "", "\"\"")
+    let empty = import_tsv("") orelse { return assert_msg(false, "empty stream") }
+    let empty_table = empty.root(0) orelse { return assert_msg(false, "empty table") }
+    assert_msg(empty_table.kind() == BlockKind.Table(0, 0), "empty stream has no records")
+}
+
+fn tsv_cell_range() {
+    let doc = import_markdown("# Grid\n\n| **H** | H2 | H3 |\n| --- | --- | --- |\n| left | x | y |\n| end | z | w |")
+    let table = doc.root(1) orelse { return assert_msg(false, "table root") }
+    let selected = Selection.CellGrid(table.id(), 2, 2, 1, 1)
+    let grid = export_tsv(doc, selected) orelse { return assert_msg(false, "range exports") }
+    assert_eq(grid, "x\ty\r\nz\tw")
+    let data = "\"one\t1\"\t\"two\n2\"\rthree\t\"four\"\"4\""
+    let updated = import_tsv_into(doc, selected, data) orelse { return assert_msg(false, "range pastes") }
+    assert_eq(export_tsv(updated, selected) orelse "", "\"one\t1\"\t\"two\n2\"\r\nthree\t\"four\"\"4\"")
+    assert_eq(export_tsv(doc, selected) orelse "", grid)
+    let header = table.child(0) orelse { return assert_msg(false, "original header") }
+    let after = updated.block(header.id()) orelse { return assert_msg(false, "header retains ID") }
+    let span = after.inline().span(0) orelse { return assert_msg(false, "header mark stays") }
+    assert_msg(span.marks().contains(Mark.Bold), "unselected marks persist")
+    let previous = table.child(4) orelse { return assert_msg(false, "original selected cell") }
+    let pasted = updated.block(previous.id()) orelse { return assert_msg(false, "selected cell retains ID") }
+    assert_eq(pasted.inline().text(), "one\t1")
+    assert_msg(import_tsv_into(doc, selected, "too small") == None, "reject mismatched dimensions")
+}
+
+fn tsv_table_paste() {
+    let old = import_tsv("old\trow\na\tb") orelse { return assert_msg(false, "fixture grid") }
+    let table = old.root(0) orelse { return assert_msg(false, "fixture table") }
+    let second_row = table.child(2) orelse { return assert_msg(false, "second row") }
+    let selected = Selection.Node(table.id())
+    let resized = import_tsv_into(old, selected, "one\ttwo\tthree\nfour\tfive\tsix") orelse {
+        return assert_msg(false, "whole-table paste")
+    }
+    assert_eq(export_tsv(resized, selected) orelse "", "one\ttwo\tthree\r\nfour\tfive\tsix")
+    let kept = resized.block(second_row.id()) orelse { return assert_msg(false, "coordinate keeps ID") }
+    assert_eq(kept.inline().text(), "four")
+    let empty = import_tsv_into(resized, selected, "") orelse { return assert_msg(false, "clear table") }
+    let cleared = empty.root(0) orelse { return assert_msg(false, "cleared table root") }
+    assert_eq(cleared.child_count(), 0)
+    assert_msg(cleared.kind() == BlockKind.Table(0, 0), "dimensions cleared")
+
+    let leaf = Block.leaf(NodeId.create(501), BlockKind.Table(2, 2), InlineContent.empty())
+    let parent = Block.leaf(NodeId.create(500), BlockKind.Quote, InlineContent.empty()).with_children([leaf])
+    let doc = Document.create([parent]) orelse { return assert_msg(false, "nested sparse grid") }
+    let corner = Selection.CellGrid(leaf.id(), 1, 1, 1, 1)
+    let filled = import_tsv_into(doc, corner, "value") orelse { return assert_msg(false, "sparse paste") }
+    let nested = filled.block(leaf.id()) orelse { return assert_msg(false, "table stays indexed") }
+    assert_eq(nested.child_count(), 4)
+    assert_eq(export_tsv(filled, corner) orelse "", "value")
+    assert_eq(export_tsv(filled, Selection.Node(leaf.id())) orelse "", "\t\r\n\tvalue")
+}
+
+fn tsv_recovery() {
+    let invalid = byte_slice("é", 1, 2)
+    let malformed = ["\"open", "\"ok\"suffix", "cell\"quote", "x\ty\ra", invalid]
+    for source in malformed {
+        assert_msg(import_tsv(source) == None, "malformed grid rejected")
+    }
+    let table = Block.leaf(NodeId.create(1), BlockKind.Table(9223372036854775807, 9223372036854775807), InlineContent.empty())
+    let paragraph = Block.leaf(NodeId.create(2), BlockKind.Paragraph, InlineContent.empty())
+    let doc = Document.create([table, paragraph]) orelse { return assert_msg(false, "sparse fixture") }
+    let point = TextPosition.create(paragraph.id(), 0)
+    assert_msg(export_tsv(doc, Selection.Text(point, point)) == None, "reject text selections")
+    assert_msg(export_tsv(doc, Selection.Node(paragraph.id())) == None, "reject non-table nodes")
+    assert_msg(export_tsv(doc, Selection.CellGrid(table.id(), -1, 0, 1, 1)) == None, "reject out-of-bounds coordinates")
+    assert_msg(export_table_tsv(table) == None, "reject oversized grid without integer overflow")
+    let far = 9223372036854775806
+    assert_eq(export_tsv(doc, Selection.CellGrid(table.id(), far, far, far, far)) orelse "", "\"\"")
+}
+
+fn main() {
+    tsv_round_trip()
+    tsv_cell_range()
+    tsv_table_paste()
+    tsv_recovery()
+}

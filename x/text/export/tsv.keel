@@ -1,0 +1,245 @@
+//! Tab-separated table and clipboard data.
+
+package x.text.export
+
+import common
+
+import std.collections.{Vec}
+import std.text.{is_valid_utf8}
+import x.text.doc.{Block, BlockKind, Document, InlineContent, NodeId, Selection}
+
+struct CellRectangle {
+    top: i64,
+    left: i64,
+    rows: i64,
+    columns: i64,
+}
+
+struct TsvTarget {
+    table: Block,
+    rows: i64,
+    columns: i64,
+    range: CellRectangle,
+    entire_table: bool,
+}
+
+fn tsv_target(document: Document, selection: Selection) -> Option[TsvTarget] {
+    let normalized = selection.normalized(document) orelse { return None }
+    let (id, top, left, bottom, right, entire) = match normalized {
+        Selection.CellGrid(id, top, left, bottom, right) => (id, top, left, bottom, right, false),
+        Selection.Node(id) => (id, 0, 0, 0, 0, true),
+        _ => { return None },
+    }
+    let table = document.block(id) orelse { return None }
+    return match table.kind() {
+        BlockKind.Table(rows, columns) => Some(TsvTarget {
+            table: table, rows: rows, columns: columns, entire_table: entire,
+            range: CellRectangle {
+                top: top, left: left,
+                rows: if entire { rows } else { bottom - top + 1 },
+                columns: if entire { columns } else { right - left + 1 },
+            },
+        }),
+        _ => None,
+    }
+}
+
+fn tsv_quote(text: String, single_column: bool) -> String {
+    let parts = Vec[String].create()
+    defer parts.destroy()
+    let mut start = 0
+    let mut offset = 0
+    let mut needs_quote = single_column && text == ""
+    while offset < text.len {
+        let byte = at_byte(text, offset)
+        if byte == 9 || byte == 10 || byte == 13 { needs_quote = true }
+        if byte == 34 {
+            parts.push(raw_slice(text, start, offset))
+            parts.push("\"\"")
+            start = offset + 1
+            needs_quote = true
+        }
+        offset += 1
+    }
+    if !needs_quote { return text }
+    if start == 0 { return "\"" ++ text ++ "\"" }
+    parts.push(raw_slice(text, start, text.len))
+    return "\"" ++ join_text(parts, "") ++ "\""
+}
+
+fn tsv_write(table: Block, columns: i64, range: CellRectangle) -> Option[String] {
+    if range.rows == 0 || range.columns == 0 { return Some("") }
+    if !table_grid_fits(table, range.rows, range.columns) { return None }
+    let rows = Vec[String].with_capacity(range.rows)
+    let fields = Vec[String].with_capacity(range.columns)
+    defer rows.destroy()
+    defer fields.destroy()
+    let mut row = 0
+    while row < range.rows {
+        let mut column = 0
+        while column < range.columns {
+            let text = cell_inline(table, columns, row + range.top, column + range.left).text()
+            fields.push(tsv_quote(text, range.columns == 1))
+            column += 1
+        }
+        rows.push(join_text(fields, "\t"))
+        fields.clear()
+        row += 1
+    }
+    return Some(join_text(rows, "\r\n"))
+}
+
+// Export a table node or a normalized, inclusive CellGrid selection.
+pub fn export_tsv(document: Document, selection: Selection) -> Option[String] {
+    let target = tsv_target(document, selection) orelse { return None }
+    return tsv_write(target.table, target.columns, target.range)
+}
+
+pub fn export_table_tsv(table: Block) -> Option[String] {
+    return match table.kind() {
+        BlockKind.Table(rows, columns) => tsv_write(table, columns,
+            CellRectangle { top: 0, left: 0, rows: rows, columns: columns }),
+        _ => None,
+    }
+}
+
+struct TsvGrid {
+    cells: Vec[String],
+    rows: i64,
+    columns: i64,
+}
+
+fn tsv_quoted_field(text: String, start: i64) -> Option[(String, i64)] {
+    let parts = Vec[String].create()
+    defer parts.destroy()
+    let mut segment = start + 1
+    let mut offset = segment
+    while offset < text.len {
+        if at_byte(text, offset) != 34 {
+            offset += 1
+            continue
+        }
+        parts.push(raw_slice(text, segment, offset))
+        if at_byte(text, offset + 1) != 34 { return Some((join_text(parts, ""), offset + 1)) }
+        parts.push("\"")
+        offset += 2
+        segment = offset
+    }
+    return None
+}
+
+fn tsv_field(text: String, start: i64) -> Option[(String, i64)] {
+    if at_byte(text, start) == 34 { return tsv_quoted_field(text, start) }
+    let mut end = start
+    while end < text.len {
+        let byte = at_byte(text, end)
+        if byte == 9 || byte == 10 || byte == 13 { break }
+        if byte == 34 { return None }
+        end += 1
+    }
+    return Some((raw_slice(text, start, end), end))
+}
+
+fn tsv_read(source: String, cells: Vec[String]) -> Option[TsvGrid] {
+    if !is_valid_utf8(source) { return None }
+    if source == "" { return Some(TsvGrid { cells: cells, rows: 0, columns: 0 }) }
+    let mut offset = 0
+    let mut rows = 0
+    let mut columns = 0
+    let mut width = 0
+    while true {
+        let (field, end) = tsv_field(source, offset) orelse { return None }
+        cells.push(field)
+        width += 1
+        let byte = at_byte(source, end)
+        if byte == 9 {
+            offset = end + 1
+            continue
+        }
+        if byte != -1 && byte != 13 && byte != 10 { return None }
+        if rows == 0 { columns = width }
+        if width != columns { return None }
+        rows += 1
+        width = 0
+        if byte == -1 { break }
+        offset = end + (if byte == 13 && at_byte(source, end + 1) == 10 { 2 } else { 1 })
+        if offset == source.len { break }
+    }
+    return Some(TsvGrid { cells: cells, rows: rows, columns: columns })
+}
+
+// Read rectangular TSV into a document containing one table. A malformed
+// quote, ragged row, or invalid UTF-8 returns None. Empty input is a 0x0 grid.
+pub fn import_tsv(source: String) -> Option[Document] {
+    let cells = Vec[String].create()
+    defer cells.destroy()
+    let grid = tsv_read(source, cells) orelse { return None }
+    let children = Vec[Block].with_capacity(cells.len())
+    defer children.destroy()
+    let mut raw: u64 = 2
+    for text in cells {
+        children.push(Block.leaf(NodeId.create(raw), BlockKind.Paragraph, plain_content(text)))
+        raw += 1
+    }
+    let table = Block.leaf(NodeId.create(1), BlockKind.Table(grid.rows, grid.columns), InlineContent.empty())
+    return Document.create([with_children(table, children)])
+}
+
+fn tsv_replacement(document: Document, target: TsvTarget, source: TsvGrid) -> Option[Block] {
+    let range = target.range
+    if !target.entire_table && (range.rows != source.rows || range.columns != source.columns) { return None }
+    let rows = if target.entire_table { source.rows } else { target.rows }
+    let columns = if target.entire_table { source.columns } else { target.columns }
+    if !target.entire_table && !table_grid_fits(target.table, rows, columns) { return None }
+    let children = Vec[Block].create()
+    defer children.destroy()
+    let empty = InlineContent.empty()
+    let mut next_id = next_node_raw(document)
+    let mut row = 0
+    while row < rows && columns > 0 {
+        let mut column = 0
+        while column < columns {
+            let current: Option[Block] = if column < target.columns && row < target.rows {
+                table_cell(target.table, target.columns, row, column)
+            } else { None }
+            let source_row = row - range.top
+            let source_column = column - range.left
+            let pasted = source_row >= 0 && source_column >= 0 &&
+                source_row < source.rows && source_column < source.columns
+            let content = if pasted {
+                plain_content(source.cells[source_row * source.columns + source_column])
+            } else { empty }
+            if let Some(cell) = current {
+                children.push(if pasted { cell.with_inline(content) } else { cell })
+            } else {
+                if next_id == 0 { return None }
+                children.push(Block.leaf(NodeId.create(next_id), BlockKind.Paragraph, content))
+                next_id = next_id.wrapping_add(1)
+            }
+            column += 1
+        }
+        row += 1
+    }
+    if !target.entire_table {
+        let mut extra = children.len()
+        while extra < target.table.child_count() {
+            let child = target.table.child(extra) orelse { break }
+            children.push(child)
+            extra += 1
+        }
+    }
+    let table = target.table.with_kind(BlockKind.Table(rows, columns)) orelse { return None }
+    if children.is_empty() { return Some(table.with_children([])) }
+    return Some(with_children(table, children))
+}
+
+// Replace a selected table or paste into a CellGrid of the exact same size.
+// Preserve the IDs of surviving cells and the contents outside the range.
+pub fn import_tsv_into(document: Document, selection: Selection, source: String) -> Option[Document] {
+    let target = tsv_target(document, selection) orelse { return None }
+    let cells = Vec[String].create()
+    defer cells.destroy()
+    let grid = tsv_read(source, cells) orelse { return None }
+    let replacement = tsv_replacement(document, target, grid) orelse { return None }
+    return document.replace_block(replacement)
+}

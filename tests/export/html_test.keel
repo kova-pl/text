@@ -1,0 +1,85 @@
+//! HTML semantics and escaping tests.
+
+package tests.export.html
+
+import std.text.{byte_slice, contains, starts_with}
+import x.text.doc.{Block, BlockKind, Document, InlineContent, InlineSpan, Mark, MarkSet, NodeId}
+import x.text.export.{export_html, import_markdown}
+
+test "HTML emits semantic fragment and standalone HTML5" { html_structure() }
+test "HTML escapes untrusted text, attributes, and URL schemes" { html_untrusted() }
+test "HTML rejects encoded or control-obfuscated URL schemes" { html_url_edges() }
+
+fn html_structure() {
+    let source = "---\ntitle: hidden metadata\n---\n# Title & subtitle\n\n" ++
+        "**B** _I_ ~~D~~ ==M== `C` $x$ #topic [link](https://example.test?q=1&v=2)\n\n" ++
+        "- item\n  1. nested\n\n- [x] done\n- [ ] later\n\n> a quote\n\n" ++
+        "> [!NOTE] Info\n> Note body\n\n```keel\nlet x = 1\n```\n\n$$\nx^2\n$$\n\n" ++
+        "| h | i |\n| --- | --- |\n| one | two |\n\n***\n\n![Alt](plot.svg)\n: Caption\n"
+    let document = import_markdown(source)
+    let fragment = export_html(document, false)
+    let standalone = export_html(document, true)
+    assert_msg(starts_with(fragment, "<h1>Title &amp; subtitle</h1>"), "fragment starts with content")
+    assert_msg(!contains(fragment, "hidden metadata"), "YAML is omitted")
+    assert_msg(contains(fragment, "<strong>B</strong> <em>I</em> <del>D</del> <mark>M</mark> <code>C</code>"), "inline semantics")
+    assert_msg(contains(fragment, "<span class=\"math\">x</span>"), "inline math")
+    assert_msg(contains(fragment, "data-tag=\"topic\">#topic</span>"), "tag")
+    assert_msg(contains(fragment, "href=\"https://example.test?q=1&amp;v=2\""), "safe URL is escaped")
+    assert_msg(contains(fragment, "<li>item<ol>\n<li>nested</li>"), "nested ordered list")
+    assert_msg(contains(fragment, "<input type=\"checkbox\" disabled checked> done"), "checked task")
+    assert_msg(contains(fragment, "<input type=\"checkbox\" disabled> later"), "unchecked task")
+    assert_msg(contains(fragment, "<blockquote><p>a quote</p></blockquote>"), "quote")
+    assert_msg(contains(fragment, "<aside class=\"callout\"><header>Info</header><p>Note body</p></aside>"), "callout")
+    assert_msg(contains(fragment, "<pre><code class=\"language-keel\">let x = 1</code></pre>"), "code fence")
+    assert_msg(contains(fragment, "<div class=\"math\">x^2</div>"), "display math")
+    assert_msg(contains(fragment, "<thead>\n<tr>\n<th scope=\"col\">h</th>"), "table headers")
+    assert_msg(contains(fragment, "<tbody>\n<tr>\n<td>one</td>"), "table cells")
+    assert_msg(contains(fragment, "<hr>"), "rule")
+    assert_msg(contains(fragment, "<figure><img src=\"plot.svg\" alt=\"Alt\"><figcaption>Caption</figcaption></figure>"), "figure")
+    assert_msg(starts_with(standalone, "<!doctype html>\n<html>"), "standalone wrapper")
+    assert_msg(contains(standalone, "<title>Title &amp; subtitle</title>"), "standalone title")
+    assert_msg(contains(standalone, "<main>\n" ++ fragment ++ "\n</main>"), "same body in both modes")
+}
+
+fn html_untrusted() {
+    let nul = "\0"
+    let bad_utf8 = byte_slice("é", 1, 2)
+    let text = "</title><script>bad()</script>\"" ++ nul ++ "A"
+    let unsafe_text = InlineContent.plain(text) orelse { return assert_msg(false, "fixture text") }
+    let marks = MarkSet.from_marks([Mark.Link("jAvascRipt:bad()"), Mark.InlineTag("\" onload=\"evil" ++ nul)])
+    let span = InlineSpan.create("click & <b>", marks) orelse { return assert_msg(false, "fixture span") }
+    let code = Block.leaf(NodeId.create(1), BlockKind.CodeFence("x\"><script>" ++ bad_utf8 ++ nul), unsafe_text)
+    let heading = Block.leaf(NodeId.create(2), BlockKind.Heading(1), unsafe_text)
+    let paragraph = Block.leaf(NodeId.create(3), BlockKind.Paragraph, InlineContent.create([span]))
+    let figure = Block.leaf(NodeId.create(4), BlockKind.Figure("data:image/svg+xml,<svg>", "\"<img>"), InlineContent.empty())
+    let doc = Document.create([heading, code, paragraph, figure]) orelse { return assert_msg(false, "fixture document") }
+    let html = export_html(doc, true)
+    assert_msg(!contains(html, "<script>") && !contains(html, "<img ") && !contains(html, " href="), "no executable elements or URL attributes")
+    let mut offset = 0
+    while offset < html.len {
+        assert_msg(html[offset] != 0, "NUL is replaced")
+        offset += 1
+    }
+    assert_msg(contains(html, "&lt;/title&gt;&lt;script&gt;bad()&lt;/script&gt;&quot;�A"), "text and title are escaped")
+    assert_msg(contains(html, "class=\"language-x&quot;&gt;&lt;script&gt;��\""), "untrusted fence info is escaped")
+    assert_msg(contains(html, "data-tag=\"&quot; onload=&quot;evil�\""), "tag cannot inject attributes")
+    assert_msg(contains(html, "<figcaption>&quot;&lt;img&gt;</figcaption>"), "unsafe source retains caption")
+}
+
+fn html_url_edges() {
+    let source = "[a](<java&#9;script:evil>) [b](<java&#10;script:evil>) [c](<&#106;avascript:bad>) " ++
+        "[d](%6Aavascript:bad) [e](<&#32;DaTa:text/plain,evil>) [f](//host.test) [g](mailto:a@example.test) " ++
+        "[h](/relative?x=\"y\") [i](#local)\n\n![j](<java&#x0D;script:bad>)\n\n![k](<a\"b.svg>)"
+    let html = export_html(import_markdown(source), false)
+    assert_msg(!contains(html, "evil") && !contains(html, "bad") && !contains(html, "//host.test"), "unsafe schemes are removed")
+    assert_msg(contains(html, "href=\"mailto:a@example.test\""), "mailto link")
+    assert_msg(contains(html, "href=\"/relative?x=&quot;y&quot;\""), "relative URL cannot terminate attribute")
+    assert_msg(contains(html, "href=\"#local\""), "fragment reference")
+    assert_msg(contains(html, "<img src=\"a&quot;b.svg\" alt=\"k\">"), "image URL is escaped")
+}
+
+fn main() {
+    html_structure()
+    html_untrusted()
+    html_url_edges()
+}
