@@ -334,8 +334,8 @@ test "all block kinds retain payloads and canonical hashes" { check_block_kinds(
 fn check_block_kinds() {
     let kinds = [
         BlockKind.Paragraph, BlockKind.Heading(6), BlockKind.CodeFence("keel"),
-        BlockKind.MathBlock, BlockKind.Quote, BlockKind.BulletList, BlockKind.OrderedList,
-        BlockKind.TaskList, BlockKind.ThematicBreak, BlockKind.Table(2, 3),
+        BlockKind.MathBlock, BlockKind.Quote, BlockKind.BulletList, BlockKind.OrderedList(1),
+        BlockKind.TaskList(false), BlockKind.ThematicBreak, BlockKind.Table(2, 3),
         BlockKind.Figure("chart.svg", "Data"), BlockKind.Callout,
     ]
     let mut allocator = NodeIdAllocator.create()
@@ -409,8 +409,8 @@ fn check_atomic_tree_edits() {
     let leaf = text_block(4, BlockKind.Paragraph, "child")
     let keep = text_block(2, BlockKind.Heading(2), "keep")
     let left = text_block(1, BlockKind.BulletList, "").with_children([leaf])
-    let right = text_block(3, BlockKind.OrderedList, "")
-    let root = text_block(5, BlockKind.TaskList, "").with_children([left, right])
+    let right = text_block(3, BlockKind.OrderedList(1), "")
+    let root = text_block(5, BlockKind.TaskList(false), "").with_children([left, right])
     let doc = Document.create([root, keep]) orelse { assert_msg(false, "create document") return }
     if let Some(_) = Document.create([root, leaf]) {
         assert_msg(false, "reject an ID repeated across depths")

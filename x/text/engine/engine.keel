@@ -1,3 +1,5 @@
-//! Deterministic clock-free editor transaction engine and preview dispatcher.
+//! Deterministic, clock-free editor transaction engine.
 
 package x.text.engine
+
+import replay

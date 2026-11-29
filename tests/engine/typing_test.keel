@@ -1,0 +1,252 @@
+//! End-to-end dispatch of the value-only typing rules.
+
+package tests.engine
+
+import core_test
+
+import x.text.doc.{BlockKind, Document, InlineContent, InlineSpan, Mark, MarkSet, NodeId}
+import x.text.engine.{EngineErr, RulePolicy, Transaction, TxStep, UndoSource, preview, preview_with_ghosts}
+import x.text.rules.{AutoPair, GhostMode}
+
+test "Markdown shorthand applies a block kind and exposes toggleable notation" {
+    let id = NodeId.create(1)
+    let doc = some(Document.create([paragraph(1, "##")]))
+    let result = success(preview(doc, Transaction.create([
+        TxStep.TypeText(id, bytes(2, 2), " ", RulePolicy.standard()),
+    ], UndoSource.Human, 10)))
+    let block = some(result.document.block(id))
+    assert_msg(block.kind() == BlockKind.Heading(2), "heading is materialized")
+    assert_eq(block.inline().text(), "")
+    assert_msg(result.selection == Some(caret(id, 0)), "caret follows action")
+    assert_eq(result.ghosts.count(), 1)
+    assert_eq(some(result.ghosts.get(0)).notation.marker, "## ")
+    assert_eq(result.ghosts.visible_at(id, GhostMode.Hidden, bytes(0, 0)).len(), 0)
+    assert_eq(result.ghosts.visible_at(id, GhostMode.NearSelection, bytes(0, 0)).len(), 1)
+    assert_eq(result.ghosts.visible_at(id, GhostMode.NearSelection, bytes(1, 1)).len(), 0)
+    assert_eq(result.ghosts.visible_at(id, GhostMode.Visible, bytes(1, 1)).len(), 1)
+    let undone = success(preview_with_ghosts(result.document, result.selection, result.ghosts, result.inverse))
+    assert_msg(undone.document.equals(doc), "inverse restores typed source snapshot")
+    assert_eq(undone.ghosts.count(), 0)
+    let redone = success(preview_with_ghosts(undone.document, undone.selection, undone.ghosts, undone.inverse))
+    assert_msg(redone.document.equals(result.document), "redo restores semantic result")
+    assert_eq(some(redone.ghosts.get(0)).notation.marker, "## ")
+}
+
+test "inline Markdown preserves existing marks and shifts ghost anchors through spacing" {
+    let id = NodeId.create(1)
+    let block = paragraph(1, "").with_inline(InlineContent.create([
+        some(InlineSpan.create("**中", MarkSet.empty())),
+        some(InlineSpan.create("A*", MarkSet.single(Mark.Italic))),
+    ]))
+    let doc = some(Document.create([block]))
+    let result = success(preview(doc, Transaction.create([
+        TxStep.TypeText(id, bytes(7, 7), "*", RulePolicy.standard()),
+    ], UndoSource.Human, 0)))
+    let content = some(result.document.block(id)).inline()
+    assert_eq(content.text(), "中 A")
+    assert_msg(some(content.span(0)).marks().contains(Mark.Bold), "Markdown body gains bold")
+    let marked = some(content.span(1)).marks()
+    assert_msg(marked.contains(Mark.Bold) && marked.contains(Mark.Italic), "prior body marks survive")
+    assert_msg(result.selection == Some(caret(id, 5)), "spacing shifts caret by one byte")
+    assert_eq(result.ghosts.count(), 2)
+    assert_eq(some(result.ghosts.get(0)).notation.offset, 0)
+    assert_eq(some(result.ghosts.get(1)).notation.offset, 5)
+
+    let split = NodeId.create(2)
+    let moved = success(preview_with_ghosts(result.document, result.selection, result.ghosts, Transaction.create([
+        TxStep.SplitBlock(id, 4, split),
+    ], UndoSource.Human, 1)))
+    let close = some(moved.ghosts.get(1))
+    assert_msg(close.block_id.equals(split), "split moves closing marker with its text")
+    assert_eq(close.notation.offset, 1)
+    let joined = success(preview_with_ghosts(moved.document, moved.selection, moved.ghosts, Transaction.create([
+        TxStep.JoinBlocks(id, split),
+    ], UndoSource.Human, 2)))
+    assert_msg(joined.document.equals(result.document), "join restores marked body")
+    assert_eq(some(joined.ghosts.get(1)).notation.offset, 5)
+}
+
+test "auto-pairs insert, skip and backspace through transaction steps" {
+    let id = NodeId.create(1)
+    let original = some(Document.create([paragraph(1, "中")]))
+    let policy = RulePolicy.standard()
+    let paired = success(preview(original, Transaction.create([
+        TxStep.TypeText(id, bytes(3, 3), "「", policy),
+    ], UndoSource.Human, 0)))
+    assert_eq(some(paired.document.block(id)).inline().text(), "中「」")
+    assert_msg(paired.selection == Some(caret(id, 6)), "caret inside pair")
+    let skipped = success(preview(paired.document, Transaction.create([
+        TxStep.TypeText(id, bytes(6, 6), "」", policy),
+    ], UndoSource.Human, 1)))
+    assert_msg(skipped.document.equals(paired.document), "skip has no document delta")
+    assert_msg(skipped.delta.is_empty(), "skip has no changed blocks")
+    assert_msg(skipped.selection == Some(caret(id, 9)), "skip crosses the closer")
+    let removed = success(preview(paired.document, Transaction.create([
+        TxStep.Backspace(id, 6, policy),
+    ], UndoSource.Human, 1)))
+    assert_msg(removed.document.equals(original), "backspace tears down both delimiters")
+
+    let custom = RulePolicy.literal().with_auto_pairs([AutoPair { open: "<%", close: "%>" }])
+    let custom_result = success(preview(original, Transaction.create([
+        TxStep.TypeText(id, bytes(3, 3), "<%", custom),
+    ], UndoSource.Human, 0)))
+    assert_eq(some(custom_result.document.block(id)).inline().text(), "中<%%>")
+    assert_msg(custom_result.selection == Some(caret(id, 5)), "custom pair byte range is used")
+}
+
+test "tag recognition refreshes the mark and preserves a mixed-script tag name" {
+    let id = NodeId.create(1)
+    let doc = some(Document.create([paragraph(1, "中A #项目")]))
+    let policy = RulePolicy.standard()
+    let result = success(preview(doc, Transaction.create([
+        TxStep.TypeText(id, bytes(12, 12), "t", policy),
+        TxStep.TypeText(id, bytes(14, 14), "ag", policy),
+        TxStep.TypeText(id, bytes(16, 16), " ", policy),
+    ], UndoSource.Human, 0)))
+    let content = some(result.document.block(id)).inline()
+    assert_eq(content.text(), "中 A #项目tag ")
+    assert_eq(content.span_count(), 3)
+    let tag = some(content.span(1))
+    assert_eq(tag.text(), "#项目tag")
+    assert_msg(tag.marks().contains(Mark.InlineTag("项目tag")), "current name is marked")
+    assert_msg(!tag.marks().contains(Mark.InlineTag("项目t")), "stale name is removed")
+    assert_msg(some(content.span(2)).marks().is_empty(), "space does not inherit tag")
+}
+
+test "typing preserves literal blocks and backspace deletes a whole grapheme" {
+    let id = NodeId.create(1)
+    let doc = some(Document.create([paragraph(1, "")]))
+    let policy = RulePolicy.standard()
+    let result = success(preview(doc, Transaction.create([
+        TxStep.TypeText(id, bytes(0, 0), "```keel\n", policy),
+        TxStep.TypeText(id, bytes(0, 0), "中A #tag 👨‍👩‍👧‍👦", policy),
+        TxStep.Backspace(id, 35, policy),
+    ], UndoSource.Human, 0)))
+    let block = some(result.document.block(id))
+    assert_msg(block.kind() == BlockKind.CodeFence("keel"), "fence info comes from the Markdown rule")
+    assert_eq(block.inline().text(), "中A #tag ")
+    assert_msg(some(block.inline().span(0)).marks().is_empty(), "code fence text stays literal")
+
+    let disabled = success(preview(doc, Transaction.create([
+        TxStep.TypeText(id, bytes(0, 0), "## ", RulePolicy.literal()),
+        TxStep.TypeText(id, bytes(3, 3), "(", RulePolicy.literal()),
+    ], UndoSource.Human, 0)))
+    assert_eq(some(disabled.document.block(id)).inline().text(), "## (")
+    assert_eq(disabled.ghosts.count(), 0)
+}
+
+test "auto-pair closer dispatches Markdown link conversion" {
+    let id = NodeId.create(1)
+    let doc = some(Document.create([paragraph(1, "[label]")]))
+    let policy = RulePolicy.standard()
+    let result = success(preview(doc, Transaction.create([
+        TxStep.TypeText(id, bytes(7, 7), "(", policy),
+        TxStep.TypeText(id, bytes(8, 8), "url", policy),
+        TxStep.TypeText(id, bytes(11, 11), ")", policy),
+    ], UndoSource.Human, 0)))
+    let inline = some(result.document.block(id)).inline()
+    assert_eq(inline.text(), "label")
+    assert_msg(some(inline.span(0)).marks().contains(Mark.Link("url")), "link payload survives dispatch")
+    assert_eq(some(result.ghosts.get(1)).notation.marker, "](url)")
+}
+
+test "invalid typing coordinates reject the transaction" {
+    let id = NodeId.create(1)
+    let doc = some(Document.create([paragraph(1, "中")]))
+    let result = preview(doc, Transaction.create([
+        TxStep.TypeText(id, bytes(1, 3), "a", RulePolicy.standard()),
+    ], UndoSource.Human, 0))
+    match result {
+        Err(EngineErr.InvalidRange(_, _)) => {},
+        _ => { assert_msg(false, "must reject a mid-scalar edit") },
+    }
+}
+
+test "CJK Latin spacing waits for a pending inline code span to close" {
+    let id = NodeId.create(1)
+    let doc = some(Document.create([paragraph(1, "")]))
+    let policy = RulePolicy.standard()
+    let first = success(preview(doc, Transaction.create([
+        TxStep.TypeText(id, bytes(0, 0), "`", policy),
+    ], UndoSource.Human, 0)))
+    assert_eq(some(first.document.block(id)).inline().text(), "`")
+    let second = success(preview(first.document, Transaction.create([
+        TxStep.TypeText(id, bytes(1, 1), "中", policy),
+    ], UndoSource.Human, 1)))
+    assert_eq(some(second.document.block(id)).inline().text(), "`中")
+    let third = success(preview(second.document, Transaction.create([
+        TxStep.TypeText(id, bytes(4, 4), "A", policy),
+    ], UndoSource.Human, 2)))
+    assert_eq(some(third.document.block(id)).inline().text(), "`中A")
+    let closed = success(preview(third.document, Transaction.create([
+        TxStep.TypeText(id, bytes(5, 5), "`", policy),
+    ], UndoSource.Human, 3)))
+    let inline = some(closed.document.block(id)).inline()
+    assert_eq(inline.text(), "中A")
+    assert_eq(inline.span_count(), 1)
+    assert_msg(some(inline.span(0)).marks().contains(Mark.Code), "resolved span is code")
+    assert_eq(closed.ghosts.count(), 2)
+}
+
+test "CJK Latin spacing still applies outside a pending code opener" {
+    let id = NodeId.create(1)
+    let doc = some(Document.create([paragraph(1, "中A`")]))
+    let result = success(preview(doc, Transaction.create([
+        TxStep.TypeText(id, bytes(5, 5), "!", RulePolicy.standard()),
+    ], UndoSource.Human, 0)))
+    assert_eq(some(result.document.block(id)).inline().text(), "中 A`!")
+}
+
+test "backspace rejects a caret inside a grapheme" {
+    let id = NodeId.create(1)
+    let doc = some(Document.create([paragraph(1, "éx")]))
+    let policy = RulePolicy.standard()
+    let result = preview_with_selection(doc, Some(caret(id, 1)), Transaction.create([
+        TxStep.Backspace(id, 1, policy),
+    ], UndoSource.Human, 0))
+    match result {
+        Err(EngineErr.InvalidRange(_, _)) => {},
+        _ => { assert_msg(false, "must reject a caret between base and combining mark") },
+    }
+    let crlf = some(Document.create([paragraph(1, "\r\nx")]))
+    let crlf_result = preview_with_selection(crlf, Some(caret(id, 1)), Transaction.create([
+        TxStep.Backspace(id, 1, policy),
+    ], UndoSource.Human, 0))
+    match crlf_result {
+        Err(EngineErr.InvalidRange(_, _)) => {},
+        _ => { assert_msg(false, "must reject a caret between CR and LF") },
+    }
+}
+
+test "Markdown ordered list start and task checked state survive conversion" {
+    let id = NodeId.create(1)
+    let doc = some(Document.create([paragraph(1, "7.")]))
+    let policy = RulePolicy.standard()
+    let ordered = success(preview(doc, Transaction.create([
+        TxStep.TypeText(id, bytes(2, 2), " ", policy),
+    ], UndoSource.Human, 0)))
+    let ordered_block = some(ordered.document.block(id))
+    assert_eq(ordered_block.kind(), BlockKind.OrderedList(7))
+    assert_eq(ordered_block.inline().text(), "")
+    let zero_doc = some(Document.create([paragraph(1, "0.")]))
+    let zero = success(preview(zero_doc, Transaction.create([
+        TxStep.TypeText(id, bytes(2, 2), " ", policy),
+    ], UndoSource.Human, 0)))
+    assert_eq(some(zero.document.block(id)).kind(), BlockKind.OrderedList(0))
+
+    let bullet_doc = some(Document.create([paragraph(1, "-")]))
+    let bullet = success(preview(bullet_doc, Transaction.create([
+        TxStep.TypeText(id, bytes(1, 1), " ", policy),
+    ], UndoSource.Human, 0)))
+    let bullet_block = some(bullet.document.block(id))
+    assert_eq(bullet_block.kind(), BlockKind.BulletList)
+    let checked = success(preview(bullet.document, Transaction.create([
+        TxStep.TypeText(id, bytes(0, 0), "[x] ", policy),
+    ], UndoSource.Human, 1)))
+    assert_eq(some(checked.document.block(id)).kind(), BlockKind.TaskList(true))
+
+    let unchecked_source = success(preview(bullet.document, Transaction.create([
+        TxStep.TypeText(id, bytes(0, 0), "[ ] ", policy),
+    ], UndoSource.Human, 1)))
+    assert_eq(some(unchecked_source.document.block(id)).kind(), BlockKind.TaskList(false))
+}

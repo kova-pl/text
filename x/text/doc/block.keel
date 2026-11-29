@@ -11,8 +11,9 @@ pub enum BlockKind {
     MathBlock,
     Quote,
     BulletList,
-    OrderedList,
-    TaskList,
+    // Ordered lists retain their nonnegative start; task items retain checked state.
+    OrderedList(i64),
+    TaskList(bool),
     ThematicBreak,
     Table(i64, i64),
     Figure(String, String),
@@ -23,6 +24,7 @@ impl BlockKind {
     pub fn is_valid(self) -> bool {
         return match self {
             BlockKind.Heading(level) => level >= 1 && level <= 6,
+            BlockKind.OrderedList(start) => start >= 0,
             BlockKind.Table(rows, cols) => rows >= 0 && cols >= 0,
             _ => true,
         }
@@ -36,8 +38,8 @@ impl BlockKind {
             BlockKind.MathBlock => mix_hash(FNV_OFFSET, 4),
             BlockKind.Quote => mix_hash(FNV_OFFSET, 5),
             BlockKind.BulletList => mix_hash(FNV_OFFSET, 6),
-            BlockKind.OrderedList => mix_hash(FNV_OFFSET, 7),
-            BlockKind.TaskList => mix_hash(FNV_OFFSET, 8),
+            BlockKind.OrderedList(start) => mix_hash(mix_hash(FNV_OFFSET, 7), start as u64),
+            BlockKind.TaskList(checked) => mix_hash(mix_hash(FNV_OFFSET, 8), if checked { 1 } else { 0 }),
             BlockKind.ThematicBreak => mix_hash(FNV_OFFSET, 9),
             BlockKind.Table(rows, cols) =>
                 mix_hash(mix_hash(mix_hash(FNV_OFFSET, 10), rows as u64), cols as u64),

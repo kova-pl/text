@@ -1,0 +1,38 @@
+//! Typing policy for a transaction step.
+
+package x.text.engine
+
+import std.collections.{Vec}
+import x.text.rules.{AutoPair, default_auto_pairs}
+
+pub struct RulePolicy {
+    pub markdown: bool,
+    pub spacing: bool,
+    pub inline_tags: bool,
+    pairs: Option[Vec[AutoPair]],
+}
+
+impl RulePolicy {
+    pub fn standard() -> RulePolicy {
+        return RulePolicy {
+            markdown: true, spacing: true, inline_tags: true, pairs: Some(default_auto_pairs()),
+        }
+    }
+
+    pub fn literal() -> RulePolicy {
+        return RulePolicy { markdown: false, spacing: false, inline_tags: false, pairs: None }
+    }
+
+    // Pass an empty slice to disable pairs. Copy caller storage so a recorded
+    // typing step keeps the same policy during replay.
+    pub fn with_auto_pairs(self, pairs: []AutoPair) -> RulePolicy {
+        let mut next = self
+        next.pairs = None
+        if pairs.len != 0 {
+            let items = Vec[AutoPair].with_capacity(pairs.len)
+            for pair in pairs { items.push(pair) }
+            next.pairs = Some(items)
+        }
+        return next
+    }
+}

@@ -1,0 +1,99 @@
+//! Text, mark and selection transaction conformance.
+
+package tests.engine
+
+import x.text.doc.{
+    Block, BlockKind, Document, InlineContent, InlineSpan, Mark, MarkSet, NodeId, Selection, TextPosition,
+}
+import x.text.engine.{EngineErr, Step, Transaction, TxStep, UndoSource, preview, preview_with_selection}
+import x.text.rules.{TextRange}
+
+fn some[T](value: Option[T]) -> T {
+    if let Some(item) = value { return item }
+    assert_msg(false, "expected a value")
+    while true {}
+}
+
+fn success[T, E](value: Result[T, E]) -> T {
+    if let Ok(item) = value { return item }
+    assert_msg(false, "expected success")
+    while true {}
+}
+
+fn bytes(start: i64, end: i64) -> TextRange { return TextRange { start: start, end: end } }
+
+fn plain(text: String) -> InlineContent { return some(InlineContent.plain(text)) }
+
+fn paragraph(id: u64, text: String) -> Block {
+    return Block.leaf(NodeId.create(id), BlockKind.Paragraph, plain(text))
+}
+
+fn caret(id: NodeId, offset: i64) -> Selection {
+    let position = TextPosition.create(id, offset)
+    return Selection.Text(position, position)
+}
+
+test "preview transforms marked UTF-8 text and inverts each step in reverse order" {
+    let id = NodeId.create(1)
+    let inline = InlineContent.create([
+        some(InlineSpan.create("a", MarkSet.single(Mark.Bold))),
+        some(InlineSpan.create("🌊b", MarkSet.empty())),
+    ])
+    let doc = some(Document.create([paragraph(1, "").with_inline(inline), paragraph(2, "other")]))
+    let selection = Some(Selection.Text(TextPosition.create(id, 5), TextPosition.create(id, 0)))
+    let tx = Transaction.create([
+        TxStep.ToggleMark(id, bytes(0, 5), Mark.Bold),
+        TxStep.SetMark(id, bytes(1, 6), Mark.Link("target")),
+        TxStep.ClearMark(id, bytes(0, 1), Mark.Bold),
+        TxStep.ReplaceText(id, bytes(5, 6), plain("")),
+        TxStep.ReplaceText(id, bytes(5, 5), plain("界")),
+        TxStep.SetSelection(Some(caret(id, 8))),
+    ], UndoSource.Human, 42)
+
+    let result = success(preview_with_selection(doc, selection, tx))
+    let edited = some(result.document.block(id)).inline()
+    assert_eq(edited.text(), "a🌊界")
+    assert_eq(edited.span_count(), 3)
+    assert_msg(some(edited.span(0)).marks().is_empty(), "first span is clear")
+    assert_msg(some(edited.span(1)).marks().contains(Mark.Link("target")), "link is retained")
+    assert_msg(some(edited.span(1)).marks().contains(Mark.Bold), "toggle sets a mixed range")
+    assert_msg(result.selection == Some(caret(id, 8)), "selection update is applied")
+    assert_eq(result.delta.len(), 1)
+    assert_msg(!result.delta.root_order_changed(), "text edits preserve root order")
+
+    let inverse = success(tx.invert(doc, selection))
+    let restored = success(preview_with_selection(result.document, result.selection, inverse))
+    assert_msg(doc.equals(restored.document), "inverse restores original spans and tree")
+    assert_msg(restored.selection == selection, "inverse restores backward selection")
+    assert_msg(success(preview(doc, tx)).document.equals(result.document), "document-only preview agrees")
+    assert_eq(some(doc.block(id)).inline().text(), "a🌊b")
+}
+
+test "a single step inverse restores selection after a UTF-8 replacement" {
+    let id = NodeId.create(1)
+    let doc = some(Document.create([paragraph(1, "甲乙丙")]))
+    let selection = Some(Selection.Text(TextPosition.create(id, 9), TextPosition.create(id, 3)))
+    let step: Step = TxStep.ReplaceText(id, bytes(0, 6), plain("🙂"))
+    let result = success(preview_with_selection(doc, selection, Transaction.create([step], UndoSource.System, 0)))
+    let expected = Some(Selection.Text(TextPosition.create(id, 7), TextPosition.create(id, 4)))
+    assert_msg(result.selection == expected, "replacement remaps both endpoints")
+    let inverse = success(step.invert(doc, selection))
+    let restored = success(preview_with_selection(result.document, result.selection,
+        Transaction.create([inverse], UndoSource.System, 0)))
+    assert_msg(restored.document.equals(doc), "single-step inverse restores original text")
+    assert_msg(restored.selection == selection, "single-step inverse restores selection")
+}
+
+test "invalid late steps reject the entire preview" {
+    let id = NodeId.create(1)
+    let doc = some(Document.create([paragraph(1, "a")]))
+    let tx = Transaction.create([
+        TxStep.ReplaceText(id, bytes(0, 1), plain("界")),
+        TxStep.SetMark(id, bytes(1, 3), Mark.Code),
+    ], UndoSource.Human, 0)
+    match preview(doc, tx) {
+        Err(EngineErr.InvalidRange(block, _)) => { assert_msg(block.equals(id), "error identifies the block") },
+        _ => { assert_msg(false, "expected invalid scalar boundary") },
+    }
+    assert_eq(some(doc.block(id)).inline().text(), "a")
+}

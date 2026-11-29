@@ -1,0 +1,137 @@
+//! Deterministic, clock-free editor transactions.
+
+package x.text.engine
+
+import model
+import inline_edit
+import structure
+import table
+import typing_rules
+
+import std.collections.{Vec}
+import x.text.doc.{
+    Block, Document, InlineContent, Mark, NodeId,
+    Selection, compute_block_delta,
+}
+import x.text.rules.{TextRange}
+
+impl Transaction {
+    pub fn invert(self, document: Document, selection: Option[Selection]) -> Result[Transaction, EngineErr] {
+        let result = try preview_with_selection(document, selection, self)
+        return Ok(result.inverse)
+    }
+}
+
+pub fn preview(document: Document, tx: Transaction) -> PreviewResult {
+    return preview_with_selection(document, None, tx)
+}
+
+pub fn preview_with_selection(document: Document, selection: Option[Selection], tx: Transaction) -> PreviewResult {
+    return preview_with_ghosts(document, selection, Ghosts.empty(), tx)
+}
+
+// Continue previewing an existing document and its notation snapshot.
+pub fn preview_with_ghosts(document: Document, selection: Option[Selection], ghosts: Ghosts,
+    tx: Transaction) -> PreviewResult {
+    return preview_frame(EditFrame { document: document, selection: selection, ghosts: ghosts }, tx)
+}
+
+fn preview_frame(initial: EditFrame, tx: Transaction) -> PreviewResult {
+    try validate_selection(initial.document, initial.selection)
+    let (frame, inverse) = try execute_transaction(initial, tx)
+    return Ok(Preview {
+        document: frame.document, selection: frame.selection, ghosts: frame.ghosts, inverse: inverse,
+        delta: compute_block_delta(initial.document, frame.document),
+    })
+}
+
+// Engine-owned frames already have a valid selection. History can execute
+// more than one transaction before computing the delta of the whole change.
+fn execute_transaction(initial: EditFrame, tx: Transaction) -> Result[(EditFrame, Transaction), EngineErr] {
+    let mut frame = initial
+    let inverses = Vec[TxStep].with_capacity(tx.step_count())
+    errdefer inverses.destroy()
+    for step in tx.steps {
+        let outcome = try step.execute(frame)
+        frame = outcome.frame
+        inverses.push(outcome.inverse)
+    }
+    inverses.reverse()
+    let mut inverse = tx
+    inverse.steps = inverses
+    return Ok((frame, inverse))
+}
+
+impl TxStep {
+    pub fn invert(self, document: Document, selection: Option[Selection]) -> Result[TxStep, EngineErr] {
+        try validate_selection(document, selection)
+        let outcome = try self.execute(EditFrame { document: document, selection: selection, ghosts: Ghosts.empty() })
+        return Ok(outcome.inverse)
+    }
+
+    fn execute(self, frame: EditFrame) -> Result[StepOutcome, EngineErr] {
+        return match self {
+            TxStep.ReplaceText(id, range, content) => {
+                let block = try get_block(frame.document, id)
+                let (left, original, right) = try split_range(block, range)
+                let selection = map_text_replacement(frame.selection, id, range, content.byte_len())
+                let result = try replace_block(frame, block, block.with_inline(left.concat(content).concat(right)), selection)
+                let ghosts = if original.equals(content) {
+                    frame.ghosts
+                } else {
+                    frame.ghosts.replacing(id, range, content.byte_len())
+                }
+                Ok(result.with_ghosts(ghosts))
+            },
+            TxStep.ToggleMark(id, range, mark) => edit_mark(frame, id, range, mark, MarkEdit.Toggle),
+            TxStep.SetMark(id, range, mark) => edit_mark(frame, id, range, mark, MarkEdit.Set),
+            TxStep.ClearMark(id, range, mark) => edit_mark(frame, id, range, mark, MarkEdit.Clear),
+            TxStep.SetSelection(selection) => {
+                try validate_selection(frame.document, selection)
+                Ok(StepOutcome {
+                    frame: EditFrame { document: frame.document, selection: selection, ghosts: frame.ghosts },
+                    inverse: TxStep.SetSelection(frame.selection),
+                })
+            },
+            TxStep.TypeText(id, range, typed, policy) => apply_typing_rules(frame, id, range, typed, policy),
+            TxStep.Backspace(id, caret, policy) => apply_backspace_rules(frame, id, caret, policy),
+            TxStep.SplitBlock(id, offset, new_id) => split_block(frame, id, offset, new_id),
+            TxStep.JoinBlocks(left, right) => join_blocks(frame, left, right),
+            TxStep.IndentBlock(id) => indent_block(frame, id),
+            TxStep.OutdentBlock(id) => outdent_block(frame, id),
+            TxStep.SetBlockKind(id, kind) => set_block_kind(frame, id, kind),
+            TxStep.EditTable(id, edit) => edit_table(frame, id, edit),
+            TxStep.RestoreSiblings(restore) => splice_siblings(frame, restore),
+            TxStep.RestoreBlock(restore) => {
+                let block = try get_block(frame.document, restore.block.id())
+                let result = try replace_block(frame, block, restore.block, restore.selection)
+                Ok(result.with_ghosts(restore.ghosts))
+            },
+        }
+    }
+}
+
+enum MarkEdit {
+    Toggle,
+    Set,
+    Clear,
+}
+
+fn all_marked(content: InlineContent, mark: Mark) -> bool {
+    let mut index = 0
+    while let Some(span) = content.span(index) {
+        if !span.marks().contains(mark) { return false }
+        index += 1
+    }
+    return true
+}
+
+fn edit_mark(frame: EditFrame, id: NodeId, range: TextRange, mark: Mark, edit: MarkEdit)
+    -> Result[StepOutcome, EngineErr] {
+    let block = try get_block(frame.document, id)
+    let (left, middle, right) = try split_range(block, range)
+    let clear = edit == MarkEdit.Clear || (edit == MarkEdit.Toggle && all_marked(middle, mark))
+    let changed = try mark_runs(middle, 0, middle.span_count(), id,
+        |marks| if clear { marks.without_mark(mark) } else { marks.with_mark(mark) })
+    return replace_block(frame, block, block.with_inline(left.concat(changed).concat(right)), frame.selection)
+}

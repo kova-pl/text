@@ -1,0 +1,61 @@
+//! Replay editor intents and verify their checkpoints at explicit clock samples.
+
+package x.text.engine
+
+import history
+
+pub enum ReplayErr {
+    SequenceMismatch(IntentSeq, IntentSeq),
+    ClockMismatch(IntentSeq, u64, u64),
+    TransactionMetadataMismatch(IntentSeq),
+    BeforeMismatch(IntentSeq),
+    AfterMismatch(IntentSeq),
+    CommandFailed(IntentSeq, EngineErr),
+}
+
+// Verify at a caller-supplied clock reading (for example SeekableClock.now_ms()).
+// A failed check leaves the provided state and its log available for retry.
+pub fn replay_entry(state: EngineState, entry: IntentEntry, clock_ms: u64)
+    -> Result[EngineState, ReplayErr] {
+    let expected = IntentSeq { raw: state.intent_seq().raw.wrapping_add(1) }
+    if expected.raw == 0 || expected.raw != entry.seq.raw {
+        return Err(ReplayErr.SequenceMismatch(expected, entry.seq))
+    }
+    if clock_ms != entry.timestamp_ms {
+        return Err(ReplayErr.ClockMismatch(entry.seq, entry.timestamp_ms, clock_ms))
+    }
+    if !entry.before.equals(state.checkpoint()) {
+        return Err(ReplayErr.BeforeMismatch(entry.seq))
+    }
+
+    let result = match entry.command {
+        IntentCommand.Apply(tx) => {
+            if tx.timestamp_ms != entry.timestamp_ms || tx.source != entry.source {
+                return Err(ReplayErr.TransactionMetadataMismatch(entry.seq))
+            }
+            apply(state, tx)
+        },
+        IntentCommand.Undo => undo(state, entry.source, entry.timestamp_ms),
+        IntentCommand.Redo => redo(state, entry.source, entry.timestamp_ms),
+    }
+    let next = match result {
+        Ok(updated) => updated,
+        Err(error) => { return Err(ReplayErr.CommandFailed(entry.seq, error)) },
+    }
+    if !entry.after.equals(next.checkpoint()) {
+        return Err(ReplayErr.AfterMismatch(entry.seq))
+    }
+    return Ok(next)
+}
+
+// Replay a log or suffix using its recorded timestamps. Use replay_entry
+// to verify each timestamp against a separately driven clock.
+pub fn replay(initial: EngineState, log: IntentLog) -> Result[EngineState, ReplayErr] {
+    let entries = log.entries()
+    defer entries.destroy()
+    let mut state = initial
+    for entry in entries {
+        state = try replay_entry(state, entry, entry.timestamp_ms)
+    }
+    return Ok(state)
+}

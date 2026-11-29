@@ -1,0 +1,230 @@
+//! Deterministic replay with a virtual clock, including divergent logs.
+
+package tests.engine
+
+import history_test
+
+import x.text.doc.{BlockKind, Document, NodeId, Selection}
+import x.text.engine.{
+    BlockList, EngineErr, EngineState, IntentCommand, IntentLog, ReplayErr, RulePolicy,
+    TableEdit, Transaction, TxStep, UndoSource, redo, replay, replay_entry, undo,
+}
+
+// The engine accepts the same now_ms() reading as the UI SeekableClock.
+struct ReplayClock {
+    milliseconds: u64,
+}
+
+impl ReplayClock {
+    fn now_ms(self) -> u64 { return self.milliseconds }
+    fn advance(mut self, delta: u64) -> void { self.milliseconds += delta }
+}
+
+fn replay_start() -> EngineState {
+    let table = some(paragraph(9, "").with_kind(BlockKind.Table(1, 1))).with_children([paragraph(10, "cell")])
+    let document = some(Document.create([paragraph(1, "#"), table]))
+    return success(EngineState.create(document, Some(caret(NodeId.create(1), 1)), history_config(5, 10)))
+}
+
+fn record_replay_fixture(initial: EngineState) -> EngineState {
+    let id = NodeId.create(1)
+    let table = NodeId.create(9)
+    let mut clock = ReplayClock { milliseconds: 200 }
+    let mut state = success(apply_owned(initial, Transaction.create([
+        TxStep.TypeText(id, bytes(1, 1), " ", RulePolicy.standard()),
+    ], UndoSource.Human, clock.now_ms()).with_group(7)))
+    clock.advance(10)
+    state = success(apply_owned(state, Transaction.create([
+        TxStep.TypeText(id, bytes(0, 0), "中A #计划", RulePolicy.standard()),
+    ], UndoSource.Human, clock.now_ms()).with_group(7)))
+    state = success(apply_owned(state, Transaction.create([
+        TxStep.EditTable(table, TableEdit.InsertColumn(0, BlockList.create([paragraph(11, "agent")]))),
+        TxStep.SetSelection(Some(Selection.CellGrid(table, 0, 1, 0, 0))),
+    ], UndoSource.Agent("editor"), clock.now_ms()).with_group(7)))
+    clock.advance(1)
+    state = success(undo(state, UndoSource.Human, clock.now_ms()))
+    clock.advance(1)
+    state = success(redo(state, UndoSource.System, clock.now_ms()))
+    clock.advance(8)
+    return success(apply_owned(state, Transaction.create([
+        TxStep.SetSelection(Some(caret(id, 0))),
+    ], UndoSource.Human, clock.now_ms())))
+}
+
+fn verify_replay() {
+    let start = replay_start()
+    let edited = record_replay_fixture(start)
+    let log = edited.intent_log()
+    assert_eq(start.intent_log().count(), 0)
+    assert_eq(log.count(), 6)
+    assert_eq(edited.intent_seq().raw, 6)
+    let entries = log.entries()
+    defer entries.destroy()
+    assert_msg(some(entries.get(2)).source == UndoSource.Agent("editor"), "agent source is logged")
+    assert_msg(some(entries.get(3)).command == IntentCommand.Undo, "undo intent is logged")
+    assert_msg(some(entries.get(4)).command == IntentCommand.Redo, "redo intent is logged")
+    assert_msg(some(entries.get(4)).source == UndoSource.System, "redo caller is logged separately")
+
+    let reconstructed = success(replay(replay_start(), log))
+    assert_msg(reconstructed.checkpoint().equals(edited.checkpoint()), "whole log reproduces the exact state")
+    assert_same_delta(reconstructed.delta(), edited.delta())
+    let independently_recorded = record_replay_fixture(replay_start())
+    let repeated = independently_recorded.intent_log().entries()
+    defer repeated.destroy()
+
+    let mut clock = ReplayClock { milliseconds: 200 }
+    let deltas: []u64 = [0, 10, 0, 1, 1, 8]
+    let mut stepped = replay_start()
+    let mut index = 0
+    for delta in deltas {
+        let entry = some(entries.get(index))
+        let other = some(repeated.get(index))
+        clock.advance(delta)
+        assert_eq(entry.seq.raw, (index + 1) as u64)
+        assert_eq(entry.timestamp_ms, clock.now_ms())
+        assert_msg(entry.before.equals(other.before) && entry.after.equals(other.after),
+            "independently driven logs have identical checkpoints")
+        stepped = success(replay_entry(stepped, entry, clock.now_ms()))
+        index += 1
+    }
+    assert_msg(stepped.checkpoint().equals(reconstructed.checkpoint()), "stepwise and whole replay agree")
+    assert_eq(stepped.intent_log().count(), 6)
+
+    let first = some(entries.get(0))
+    let partial = success(replay_entry(replay_start(), first, 200))
+    let mut suffix = IntentLog.empty()
+    let mut index = 1
+    while index < entries.len() {
+        suffix = suffix.with_entry(some(entries.get(index)))
+        index += 1
+    }
+    let resumed = success(replay(partial, suffix))
+    assert_msg(resumed.checkpoint().equals(edited.checkpoint()), "a log suffix can resume from its checkpoint")
+    assert_eq(resumed.intent_log().count(), 6)
+}
+
+fn verify_replay_rejections() {
+    let start = replay_start()
+    let edited = record_replay_fixture(start)
+    let entries = edited.intent_log().entries()
+    defer entries.destroy()
+    let first = some(entries.get(0))
+    let second = some(entries.get(1))
+
+    match replay_entry(start, first, 201) {
+        Err(ReplayErr.ClockMismatch(seq, 200, 201)) => { assert_eq(seq.raw, 1) },
+        _ => { assert_msg(false, "clock sample must match recorded time") },
+    }
+    match replay(start, IntentLog.empty().with_entry(second)) {
+        Err(ReplayErr.SequenceMismatch(expected, observed)) => {
+            assert_eq(expected.raw, 1)
+            assert_eq(observed.raw, 2)
+        },
+        _ => { assert_msg(false, "a missing or reordered intent must fail") },
+    }
+
+    let mut source = first
+    source.source = UndoSource.Agent("impostor")
+    match replay_entry(start, source, 200) {
+        Err(ReplayErr.TransactionMetadataMismatch(_)) => {},
+        _ => { assert_msg(false, "application metadata must agree with the recorded transaction") },
+    }
+    let mut wrong = first
+    wrong.after.selection = None
+    match replay_entry(start, wrong, 200) {
+        Err(ReplayErr.AfterMismatch(_)) => {},
+        _ => { assert_msg(false, "an incorrect resulting selection must fail") },
+    }
+    let wrong_config = success(EngineState.create(start.document(), start.selection(), history_config(4, 10)))
+    match replay_entry(wrong_config, first, 200) {
+        Err(ReplayErr.BeforeMismatch(_)) => {},
+        _ => { assert_msg(false, "replay requires the recorded history configuration") },
+    }
+    let mut bogus = first
+    bogus.command = IntentCommand.Undo
+    match replay_entry(start, bogus, 200) {
+        Err(ReplayErr.CommandFailed(_, EngineErr.NoUndo)) => {},
+        _ => { assert_msg(false, "an impossible recorded command must fail") },
+    }
+
+    let partial = success(replay_entry(start, first, 200))
+    let mut backwards = second
+    backwards.timestamp_ms = 199
+    if let IntentCommand.Apply(tx) = second.command {
+        let mut tx = tx
+        tx.timestamp_ms = 199
+        backwards.command = IntentCommand.Apply(tx)
+    }
+    match replay_entry(partial, backwards, 199) {
+        Err(ReplayErr.CommandFailed(_, EngineErr.TimeWentBackwards(200, 199))) => {},
+        _ => { assert_msg(false, "the engine rejects non-monotonic recorded time") },
+    }
+    assert_eq(start.intent_log().count(), 0)
+    assert_eq(partial.intent_log().count(), 1)
+    assert_msg(success(replay_entry(partial, second, 210)).checkpoint().equals(second.after),
+        "a failed replay leaves the checkpoint usable")
+}
+
+fn verify_collision() {
+    let id = NodeId.create(1)
+    let document = some(Document.create([paragraph(1, "")]))
+    let initial = success(EngineState.create(document, None, history_config(1, 0)))
+    let edited = success(apply_owned(initial, Transaction.create([
+        TxStep.SetBlockKind(id, BlockKind.Table(0, 0)),
+    ], UndoSource.System, 0)))
+    let collision = some(Document.create([
+        some(paragraph(1, "").with_kind(BlockKind.Table(1, 7696581395027))),
+    ]))
+    assert_eq(edited.document().hash(), collision.hash())
+    assert_msg(!edited.document().equals(collision), "fixture documents deliberately collide")
+    let mut entry = some(edited.intent_log().latest())
+    entry.after.document = collision
+    match replay_entry(initial, entry, 0) {
+        Err(ReplayErr.AfterMismatch(_)) => {},
+        _ => { assert_msg(false, "replay must verify structural equality") },
+    }
+}
+
+fn divergent_history_state(initial: String) -> EngineState {
+    let id = NodeId.create(1)
+    let document = some(Document.create([paragraph(1, initial)]))
+    let start = success(EngineState.create(document, None, history_config(4, 0)))
+    return success(apply_owned(start, Transaction.create([
+        TxStep.ReplaceText(id, bytes(0, 1), plain("z")),
+    ], UndoSource.Human, 20)))
+}
+
+fn verify_history_contents() {
+    let id = NodeId.create(1)
+    let left = divergent_history_state("a")
+    let right = divergent_history_state("b")
+    assert_msg(left.document().equals(right.document()), "fixture documents converge")
+    assert_msg(!left.checkpoint().equals(right.checkpoint()), "checkpoint includes inverse history contents")
+    let suffix = success(apply_owned(left, Transaction.create([
+        TxStep.SetSelection(Some(caret(id, 0))),
+    ], UndoSource.Human, 21)))
+    let entry = some(suffix.intent_log().latest())
+    match replay_entry(right, entry, 21) {
+        Err(ReplayErr.BeforeMismatch(_)) => {},
+        _ => { assert_msg(false, "divergent undo history must reject a replay suffix") },
+    }
+    let left_undone = success(undo(suffix, UndoSource.Human, 22))
+    assert_eq(some(left_undone.document().block(id)).inline().text(), "a")
+    let right_undone = success(undo(right, UndoSource.Human, 21))
+    let left_redo = success(redo(left_undone, UndoSource.Human, 22))
+    let right_redo = success(redo(right_undone, UndoSource.Human, 22))
+    assert_msg(left_redo.document().equals(right_redo.document()), "redo fixtures converge")
+    assert_msg(!left_redo.checkpoint().equals(right_redo.checkpoint()), "checkpoint includes redo history contents")
+}
+
+test "direct and stepwise replay agree under a seekable clock" { verify_replay() }
+test "replay rejects missing entries, wrong timestamps and divergent checkpoints" { verify_replay_rejections() }
+test "replay checks document equality even when its hash collides" { verify_collision() }
+test "replay checkpoints include persistent history contents" { verify_history_contents() }
+
+fn main() {
+    verify_replay()
+    verify_replay_rejections()
+    verify_collision()
+    verify_history_contents()
+}

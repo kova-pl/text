@@ -1,0 +1,52 @@
+//! Inline range and mark editing helpers.
+
+package x.text.engine
+
+import model
+import x.text.doc.{Block, InlineContent, InlineSpan, Mark, MarkSet, NodeId}
+import x.text.rules.{TextRange}
+
+fn split_range(block: Block, range: TextRange) -> Result[(InlineContent, InlineContent, InlineContent), EngineErr] {
+    let invalid = EngineErr.InvalidRange(block.id(), range)
+    if range.start > range.end { return Err(invalid) }
+    let (prefix, right) = block.inline().split_at_byte(range.end) orelse { return Err(invalid) }
+    let (left, middle) = prefix.split_at_byte(range.start) orelse { return Err(invalid) }
+    return Ok((left, middle, right))
+}
+
+fn inline_with_marks(text: String, marks: MarkSet, id: NodeId) -> Result[InlineContent, EngineErr] {
+    let span = InlineSpan.create(text, marks) orelse { return Err(EngineErr.InvalidText(id)) }
+    return Ok(InlineContent.create([span]))
+}
+
+fn marks_at_byte(content: InlineContent, offset: i64) -> MarkSet {
+    let mut local = offset
+    let mut index = 0
+    while let Some(span) = content.span(index) {
+        if local >= 0 && local < span.byte_len() { return span.marks() }
+        local -= span.byte_len()
+        index += 1
+    }
+    return MarkSet.empty()
+}
+
+fn mark_runs(content: InlineContent, start: i64, end: i64, id: NodeId,
+    transform: fn(MarkSet) -> MarkSet) -> Result[InlineContent, EngineErr] {
+    let count = end - start
+    if count == 0 { return Ok(InlineContent.empty()) }
+    if count == 1 {
+        let span = content.span(start) orelse { return Err(EngineErr.InvalidText(id)) }
+        let replacement = InlineSpan.create(span.text(), transform(span.marks())) orelse {
+            return Err(EngineErr.InvalidText(id))
+        }
+        return Ok(InlineContent.create([replacement]))
+    }
+    let middle = start + count / 2
+    let left = try mark_runs(content, start, middle, id, transform)
+    let right = try mark_runs(content, middle, end, id, transform)
+    return Ok(left.concat(right))
+}
+
+fn add_mark(content: InlineContent, id: NodeId, mark: Mark) -> Result[InlineContent, EngineErr] {
+    return mark_runs(content, 0, content.span_count(), id, |marks| marks.with_mark(mark))
+}
