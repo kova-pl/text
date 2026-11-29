@@ -4,9 +4,10 @@ package tests.export.markdown
 
 import std.text.{byte_slice, contains, repeat}
 import x.text.doc.{Block, BlockKind, Document, InlineContent, InlineSpan, Mark, MarkSet, NodeId}
-import x.text.export.{document_with_frontmatter, export_markdown, frontmatter_text, import_markdown}
+import x.text.export.{document_with_frontmatter, export_html, export_markdown, export_pdf, frontmatter_text, import_markdown}
 
 test "Markdown round-trips YAML, rich text, and structured blocks" { markdown_round_trip() }
+test "List payloads survive Markdown import and all list exports" { list_payloads() }
 test "Markdown recovers from invalid UTF-8 and broken delimiters" { markdown_recovery() }
 test "Markdown consumes indented quote-like text and keeps parsing" { markdown_quote_indentation() }
 test "Markdown preserves escaped table cells and normalized rich runs" { markdown_escaping() }
@@ -255,6 +256,41 @@ fn fixture_block(id: u64, kind: BlockKind, text: String) -> Block {
     return Block.leaf(NodeId.create(id), kind, InlineContent.plain(text) orelse InlineContent.empty())
 }
 
+fn list_payloads() {
+    let document = import_markdown("0) zero\n8) next\n\n- [X] **done**\n- [ ] later\n")
+    assert_eq(document.root_count(), 2)
+    let ordered = document.root(0) orelse { return assert_msg(false, "missing ordered list") }
+    assert_eq(ordered.kind(), BlockKind.OrderedList(0))
+    assert_eq(ordered.child_count(), 2)
+    let tasks = document.root(1) orelse { return assert_msg(false, "missing task list") }
+    assert_eq(tasks.child_count(), 2)
+    let done = tasks.child(0) orelse { return assert_msg(false, "missing checked task") }
+    let later = tasks.child(1) orelse { return assert_msg(false, "missing unchecked task") }
+    assert_eq(done.kind(), BlockKind.TaskList(true))
+    assert_eq(later.kind(), BlockKind.TaskList(false))
+    assert_eq(done.inline().text(), "done")
+    let markdown = export_markdown(document)
+    assert_eq(markdown, "0. zero\n1. next\n\n- [x] **done**\n- [ ] later\n")
+    assert_msg(document.equals(import_markdown(markdown)), "normalized list payloads round-trip")
+    let large_start = import_markdown("999999999. first\n1. second\n")
+    assert_eq(export_markdown(large_start), "999999999. first\n1. second\n")
+
+    let ordered_leaf = fixture_block(1, BlockKind.OrderedList(7), "seventh")
+    let checked_leaf = fixture_block(2, BlockKind.TaskList(true), "complete")
+    let unchecked_leaf = fixture_block(3, BlockKind.TaskList(false), "[x] literal")
+    let leaves = Document.create([ordered_leaf, checked_leaf, unchecked_leaf]) orelse {
+        return assert_msg(false, "invalid list fixture")
+    }
+    assert_msg(contains(export_markdown(leaves), "7. seventh\n\n- [x] complete"), "Markdown uses leaf payloads")
+    let html = export_html(document, false)
+    assert_msg(contains(html, "<ol start=\"0\">\n<li>zero</li>\n<li>next</li>"), "HTML preserves the zero start")
+    let leaf_html = export_html(leaves, false)
+    assert_msg(contains(leaf_html, "<input type=\"checkbox\" disabled> [x] literal"), "HTML preserves literal task text")
+    let pdf = export_pdf(document)
+    assert_msg(contains(pdf, "(0. zero) Tj") && contains(pdf, "(1. next) Tj"), "PDF uses the list start")
+    assert_msg(contains(pdf, "([x] done) Tj") && contains(pdf, "([ ] later) Tj"), "PDF uses each task payload")
+}
+
 fn markdown_descendants() {
     let fence_child = fixture_block(10, BlockKind.Paragraph, "Fence descendant")
     let code = fixture_block(3, BlockKind.CodeFence("keel"), "leaf").with_children([fence_child])
@@ -277,6 +313,7 @@ fn markdown_descendants() {
 
 fn main() {
     markdown_round_trip()
+    list_payloads()
     markdown_recovery()
     markdown_quote_indentation()
     markdown_escaping()

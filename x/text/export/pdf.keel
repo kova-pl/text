@@ -6,7 +6,7 @@ import common
 import pdf_widths
 
 import std.collections.{Vec}
-import std.fmt.{fmt_i64}
+import std.fmt.{fmt_i64, fmt_u64}
 import std.text.{repeat}
 import x.text.doc.{Block, BlockKind, Document}
 
@@ -257,11 +257,14 @@ impl PdfLayout {
         let mut index = 0
         while index < count || (count == 0 && index == 0) {
             let item = if count == 0 { block } else { block.child(index) orelse { break } }
-            let content = item.inline()
-            let (checked, body) = if kind == BlockKind.TaskList { task_body(content) } else { (false, content) }
-            let marker = if kind == BlockKind.OrderedList { fmt_i64(index + 1) ++ ". " }
-                else if kind == BlockKind.TaskList { if checked { "[x] " } else { "[ ] " } }
-                else { "• " }
+            let (marker, body) = match kind {
+                BlockKind.OrderedList(start) => (fmt_u64(start as u64 + index as u64) ++ ". ", item.inline()),
+                BlockKind.TaskList(checked) => {
+                    let (item_checked, content) = task_item(item, checked)
+                    (if item_checked { "[x] " } else { "[ ] " }, content)
+                },
+                _ => ("• ", item.inline()),
+            }
             self.text(marker ++ body.text(), indent, 11, PdfFont.Times)
             if count > 0 { self.children(item, indent + 14) }
             index += 1
@@ -362,8 +365,8 @@ impl PdfLayout {
                 self.children(block, indent + 14)
             },
             BlockKind.BulletList => { self.list(block, kind, indent) },
-            BlockKind.OrderedList => { self.list(block, kind, indent) },
-            BlockKind.TaskList => { self.list(block, kind, indent) },
+            BlockKind.OrderedList(_) => { self.list(block, kind, indent) },
+            BlockKind.TaskList(_) => { self.list(block, kind, indent) },
             BlockKind.ThematicBreak => { self.rule(indent) },
             BlockKind.Table(rows, columns) => { self.table(block, rows, columns, indent) },
             BlockKind.Figure(_, caption) => {

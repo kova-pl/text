@@ -241,14 +241,17 @@ fn cell_inline(table: Block, columns: i64, row: i64, column: i64) -> InlineConte
     return cell.inline()
 }
 
-fn task_body(content: InlineContent) -> (bool, InlineContent) {
+fn task_item(item: Block, fallback: bool) -> (bool, InlineContent) {
+    let content = item.inline()
+    if let BlockKind.TaskList(checked) = item.kind() { return (checked, content) }
+    // Older grouped task lists stored checkbox markers in paragraph children.
     let text = content.text()
     let checked = token_at(text, 0, "[x] ") || token_at(text, 0, "[X] ")
     if checked || token_at(text, 0, "[ ] ") {
-        let (_, body) = content.split_at_byte(4) orelse { return (false, content) }
+        let (_, body) = content.split_at_byte(4) orelse { return (fallback, content) }
         return (checked, body)
     }
-    return (false, content)
+    return (fallback, content)
 }
 
 // Avoid materializing grids whose declared size far exceeds their contents.

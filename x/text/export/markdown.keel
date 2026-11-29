@@ -6,8 +6,8 @@ import common
 import markdown_inline
 
 import std.collections.{Vec}
-import std.fmt.{fmt_i64}
-import std.text.{repeat}
+import std.fmt.{fmt_u64}
+import std.text.{parse_i64, repeat}
 import x.text.doc.{Block, BlockKind, Document, InlineContent, NodeIdAllocator}
 
 const MARKDOWN_NESTING_LIMIT: i64 = 32
@@ -75,7 +75,6 @@ struct ListMarker {
     kind: BlockKind,
     indent: i64,
     body: String,
-    task_prefix: String,
 }
 
 fn list_marker(line: String) -> Option[ListMarker] {
@@ -88,27 +87,36 @@ fn list_marker(line: String) -> Option[ListMarker] {
         while ascii_digit(at_byte(line, marker_end)) && marker_end - indent < 9 { marker_end += 1 }
         let punctuation = at_byte(line, marker_end)
         if punctuation != 46 && punctuation != 41 { return None }
+        let start = parse_i64(raw_slice(line, indent, marker_end)) orelse { return None }
+        kind = BlockKind.OrderedList(start)
         marker_end += 1
-        kind = BlockKind.OrderedList
     } else if byte != 45 && byte != 43 && byte != 42 { return None }
     if marker_end < line.len && !horizontal_space_byte(at_byte(line, marker_end)) { return None }
     let mut body_at = marker_end
     while horizontal_space_byte(at_byte(line, body_at)) && body_at < marker_end + 4 { body_at += 1 }
     let mut body = raw_slice(line, body_at, line.len)
-    let mut prefix = ""
     if kind == BlockKind.BulletList && token_at(body, 0, "[") &&
         at_byte(body, 2) == 93 && (body.len == 3 || horizontal_space_byte(at_byte(body, 3))) {
         let state = at_byte(body, 1)
         if state == 120 || state == 88 || state == 32 {
-            kind = BlockKind.TaskList
-            prefix = if state == 32 { "[ ] " } else { "[x] " }
+            kind = BlockKind.TaskList(state != 32)
             body = trim_horizontal(raw_slice(body, 3, body.len))
         }
     }
     return Some(ListMarker {
         kind: kind, indent: if body_at > marker_end { body_at } else { marker_end + 1 },
-        body: body, task_prefix: prefix,
+        body: body,
     })
+}
+
+fn same_list_kind(left: BlockKind, right: BlockKind) -> bool {
+    if let BlockKind.OrderedList(_) = left {
+        if let BlockKind.OrderedList(_) = right { return true }
+    }
+    if let BlockKind.TaskList(_) = left {
+        if let BlockKind.TaskList(_) = right { return true }
+    }
+    return left == right
 }
 
 fn table_separator(cell: String) -> bool {
@@ -241,7 +249,7 @@ impl MarkdownParser {
         while end < lines.len() {
             if is_thematic_break(trim_horizontal(lines[end])) { break }
             let marker = list_marker(lines[end]) orelse { break }
-            if marker.kind != kind { break }
+            if !same_list_kind(marker.kind, kind) { break }
             let item_id = self.ids.allocate()
             let continuations = Vec[String].create()
             let mut cursor = end + 1
@@ -257,8 +265,11 @@ impl MarkdownParser {
             }
             let children = self.blocks(continuations, 0, depth + 1)
             continuations.destroy()
-            let inline = plain_content(marker.task_prefix).concat(parse_markdown_inline(trim_horizontal(marker.body)))
-            let item = Block.leaf(item_id, BlockKind.Paragraph, inline)
+            let item_kind = match marker.kind {
+                BlockKind.TaskList(_) => marker.kind,
+                _ => BlockKind.Paragraph,
+            }
+            let item = Block.leaf(item_id, item_kind, parse_markdown_inline(trim_horizontal(marker.body)))
             items.push(with_children(item, children))
             children.destroy()
             end = cursor
@@ -267,7 +278,7 @@ impl MarkdownParser {
             while next < lines.len() && trim_horizontal(lines[next]) == "" { next += 1 }
             if next == lines.len() || is_thematic_break(trim_horizontal(lines[next])) { break }
             let following = list_marker(lines[next]) orelse { break }
-            if following.kind != kind { break }
+            if !same_list_kind(following.kind, kind) { break }
             end = next
         }
         let list = Block.leaf(id, kind, InlineContent.empty())
@@ -465,10 +476,21 @@ fn render_markdown_list(block: Block, kind: BlockKind) -> String {
     let mut index = 0
     while index < count || (index == 0 && count == 0) {
         let item = if count == 0 { block } else { block.child(index) orelse { break } }
-        let marker = if kind == BlockKind.OrderedList { fmt_i64(index + 1) ++ ". " } else { "- " }
-        let content = item.inline()
-        let (checked, body) = if kind == BlockKind.TaskList { task_body(content) } else { (false, content) }
-        let task = if kind == BlockKind.TaskList { if checked { "[x] " } else { "[ ] " } } else { "" }
+        let marker = match kind {
+            BlockKind.OrderedList(start) => {
+                let number = start as u64 + index as u64
+                // Markdown limits markers to nine digits and ignores continuation numbers.
+                fmt_u64(if start <= 999999999 && number > 999999999 { 1 } else { number }) ++ ". "
+            },
+            _ => "- ",
+        }
+        let (task, body) = match kind {
+            BlockKind.TaskList(checked) => {
+                let (item_checked, content) = task_item(item, checked)
+                (if item_checked { "[x] " } else { "[ ] " }, content)
+            },
+            _ => ("", item.inline()),
+        }
         let children = render_markdown_children(item)
         let continuation = if children == "" { "" } else {
             "\n\n" ++ prefix_lines(children, repeat(" ", marker.len), "")
@@ -543,8 +565,8 @@ fn render_markdown_block(block: Block) -> String {
                 (if children == "" { "" } else { "\n" ++ prefix_lines(children, "> ", ">") })
         },
         BlockKind.BulletList => render_markdown_list(block, kind),
-        BlockKind.OrderedList => render_markdown_list(block, kind),
-        BlockKind.TaskList => render_markdown_list(block, kind),
+        BlockKind.OrderedList(_) => render_markdown_list(block, kind),
+        BlockKind.TaskList(_) => render_markdown_list(block, kind),
         BlockKind.ThematicBreak => "***",
         BlockKind.Table(rows, columns) => render_markdown_table(block, rows, columns),
         BlockKind.Figure(source, caption) => {

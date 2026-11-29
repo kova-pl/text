@@ -129,22 +129,31 @@ fn html_children(block: Block) -> String {
 fn html_list(block: Block, kind: BlockKind) -> String {
     let parts = Vec[String].create()
     defer parts.destroy()
-    let tag = if kind == BlockKind.OrderedList { "ol" } else { "ul" }
-    parts.push(if kind == BlockKind.TaskList { "<ul class=\"task-list\">" } else { "<" ++ tag ++ ">" })
+    let (opening, closing) = match kind {
+        BlockKind.OrderedList(start) =>
+            (if start == 1 { "<ol>" } else { "<ol start=\"" ++ fmt_i64(start) ++ "\">" }, "</ol>"),
+        BlockKind.TaskList(_) => ("<ul class=\"task-list\">", "</ul>"),
+        _ => ("<ul>", "</ul>"),
+    }
+    parts.push(opening)
     let mut index = 0
     let count = block.child_count()
     while index < count || (count == 0 && index == 0) {
         let item = if count == 0 { block } else { block.child(index) orelse { break } }
-        let content = item.inline()
-        let (checked, body) = if kind == BlockKind.TaskList { task_body(content) } else { (false, content) }
-        let marker = if kind != BlockKind.TaskList { "" }
-            else if checked { "<input type=\"checkbox\" disabled checked> " }
-            else { "<input type=\"checkbox\" disabled> " }
+        let (marker, body) = match kind {
+            BlockKind.TaskList(checked) => {
+                let (item_checked, content) = task_item(item, checked)
+                let checkbox = if item_checked { "<input type=\"checkbox\" disabled checked> " }
+                    else { "<input type=\"checkbox\" disabled> " }
+                (checkbox, content)
+            },
+            _ => ("", item.inline()),
+        }
         let children = html_children(item)
         parts.push(html_element("li", marker ++ html_inline(body) ++ children))
         index += 1
     }
-    parts.push("</" ++ tag ++ ">")
+    parts.push(closing)
     return join_text(parts, "\n")
 }
 
@@ -204,8 +213,8 @@ fn html_block(block: Block) -> String {
             "<aside class=\"callout\">" ++ body ++ html_children(block) ++ "</aside>"
         },
         BlockKind.BulletList => html_list(block, kind),
-        BlockKind.OrderedList => html_list(block, kind),
-        BlockKind.TaskList => html_list(block, kind),
+        BlockKind.OrderedList(_) => html_list(block, kind),
+        BlockKind.TaskList(_) => html_list(block, kind),
         BlockKind.ThematicBreak => "<hr>",
         BlockKind.Table(rows, columns) => html_table(block, rows, columns),
         BlockKind.Figure(source, caption) => html_figure(block, source, caption),
