@@ -1,0 +1,208 @@
+//! Notebook persistence and transactional delta tests.
+
+package tests.store
+
+import support
+
+import std.mem.{ArenaMgr}
+import x.sqlite.{SqliteDb}
+import x.text.doc.{Block, BlockKind, Document, InlineContent, NodeId}
+import x.text.store.{QueryFilter, Store, StoreErr, TextQuery, verify_store}
+
+fn verify_notebook_crud() {
+    let directory = TestDirectory.create()
+    defer directory.close()
+    defer directory.remove("notes.db")
+    let path = directory.path("notes.db")
+    let original = sample_document()
+    let store = require_store(Store.open(path))
+    let initial = require_store(store.create_note("note:1", "Title 你好", "{\"pinned\":true}", original))
+    assert_eq(initial.block_rows, 5)
+    assert_eq(initial.version.revision, 1)
+    assert_eq(initial.version.intent_seq, 1)
+    assert_eq(store.create_note("note:1", "", "", Document.empty()) catch |error| {
+        assert_msg(error == StoreErr.AlreadyExists, "duplicate ID")
+        initial
+    }, initial)
+    require_ok(store.close())
+
+    let reopened = require_store(Store.open(path))
+    defer require_ok(reopened.close())
+    let reader = require_store(Store.open(path))
+    defer require_ok(reader.close())
+    let saved = require_store(reader.read_note("note:1"))
+    assert_msg(saved.document.equals(original), "round trip all ordered block and inline fields")
+    assert_eq(saved.title, "Title 你好")
+    assert_eq(saved.metadata, "{\"pinned\":true}")
+    let version = require_store(reopened.update_note("note:1", saved.version, "Renamed", "{}"))
+    assert_eq(version.revision, 2)
+    assert_eq(version.intent_seq, 2)
+    let latest = require_store(reader.read_note("note:1"))
+    assert_eq(latest.title, "Renamed")
+    assert_eq(latest.metadata, "{}")
+    assert_msg(latest.document.equals(original), "metadata edits preserve the document")
+    assert_eq(reader.apply_edit("note:1", saved.version, original, Document.empty()) catch |error| {
+        assert_msg(error == StoreErr.Conflict, "stale writer")
+        initial
+    }, initial)
+    assert_eq(require_store(reopened.delete_note("note:1", version)), 3)
+    let missing = reader.read_note("note:1") catch |error| {
+        assert_msg(error == StoreErr.NotFound, "deleted note")
+        saved
+    }
+    assert_eq(missing.version, saved.version)
+    let recreated = require_store(reader.create_note("note:1", "", "", Document.empty()))
+    assert_eq(recreated.version.revision, 1)
+    assert_eq(recreated.version.intent_seq, 4)
+    assert_eq(recreated.block_rows, 0)
+    assert_eq(require_store(reopened.read_note("note:1")).document.root_count(), 0)
+    assert_eq(reopened.delete_note("note:1", saved.version) catch |error| {
+        assert_msg(error == StoreErr.Conflict, "recreated note has a different version")
+        0
+    }, 0)
+}
+
+fn verify_leaf_delta() {
+    let arena = ArenaMgr.create(32 * 1024 * 1024)
+    defer arena.destroy()
+    with (mem: arena) {
+        let directory = TestDirectory.create()
+        defer directory.close()
+        defer directory.remove("delta.db")
+        let path = directory.path("delta.db")
+        let store = require_store(Store.open(path))
+        defer require_ok(store.close())
+
+        let first = block_text(1, "before")
+        let mut blocks: [256]Block = [first; 256]
+        let mut pos = 1
+        while pos < blocks.len {
+            blocks[pos] = block_text((pos + 1) as u64, "untouched")
+            pos += 1
+        }
+        let before = some(Document.create(blocks[..]))
+        let initial = require_store(store.create_note("a", "wide", "", before))
+        require_store(store.create_note("b", "other", "", before))
+        let inspect = require(SqliteDb.open(path))
+        defer require_ok(inspect.close())
+        require(inspect.exec("CREATE TABLE audit (note_id TEXT, block_id INTEGER); " ++
+            "CREATE TRIGGER audit_update AFTER UPDATE ON blocks BEGIN INSERT INTO audit VALUES (new.note_id,new.block_id); END; " ++
+            "CREATE TRIGGER audit_order BEFORE UPDATE ON root_order BEGIN SELECT RAISE(ABORT,'unexpected order write'); END"))
+        let after = some(before.replace_block(first.with_inline(some(InlineContent.plain("after 😀")))))
+        let edited = require_store(store.apply_edit("a", initial.version, before, after))
+        assert_eq(edited.block_rows, 1)
+        let rows = require(inspect.query("SELECT note_id, block_id FROM audit"))
+        defer rows.destroy()
+        assert_eq(rows.row_count(), 1)
+        assert_eq(rows.get_str(0, 0), Some("a"))
+        assert_eq(rows.get_i64(0, 1), Some(1))
+        assert_msg(require_store(store.read_note("a")).document.equals(after), "changed block persisted")
+        assert_msg(require_store(store.read_note("b")).document.equals(before), "independent note")
+    }
+}
+
+fn verify_tree_reconstruction() {
+    let store = require_store(Store.open(":memory:"))
+    defer require_ok(store.close())
+    let before = sample_document()
+    let initial = require_store(store.create_note("doc", "", "", before))
+    let parent = some(before.block(NodeId.create(1)))
+    let table = some(parent.child(0))
+    let figure = some(table.child(1))
+    let code = some(table.child(0))
+    let changed_parent = parent.with_children([figure, table.with_children([code, block_text(5, "new")])])
+    let rearranged = some(before.replace_block(changed_parent))
+    let moved = some(rearranged.move_root(0, 1))
+    let after = some(moved.remove_root(0))
+    let edited = require_store(store.apply_edit("doc", initial.version, before, after))
+    assert_eq(edited.block_rows, 5)
+    assert_msg(require_store(store.read_note("doc")).document.equals(after), "ordered reparenting")
+    let inserted = some(after.insert_root(0, block_text(6, "another root")))
+    let next = require_store(store.apply_edit("doc", edited.version, after, inserted))
+    let reordered = some(inserted.move_root(0, 1))
+    let order = require_store(store.apply_edit("doc", next.version, inserted, reordered))
+    assert_eq(order.block_rows, 0)
+    assert_msg(require_store(store.read_note("doc")).document.equals(reordered), "root-only reorder")
+}
+
+fn verify_delta_rollback() {
+    let directory = TestDirectory.create()
+    defer directory.close()
+    defer directory.remove("rollback.db")
+    let path = directory.path("rollback.db")
+    let store = require_store(Store.open(path))
+    defer require_ok(store.close())
+    let inspect = require(SqliteDb.open(path))
+    defer require_ok(inspect.close())
+    let before = some(Document.create([block_text(2, "before")]))
+    let initial = require_store(store.create_note("doc", "", "", before))
+    require(inspect.exec("CREATE TRIGGER fail_delta BEFORE INSERT ON blocks WHEN new.block_id=3 " ++
+        "BEGIN SELECT RAISE(ABORT,'fixture abort'); END"))
+    let changed = some(before.replace_block(block_text(2, "after")))
+    let after = some(changed.insert_root(1, block_text(3, "fail this insert")))
+    let edited = store.apply_edit("doc", initial.version, before, after) catch |error| {
+        match error { StoreErr.Sqlite(_) => {}, _ => { assert_msg(false, "expected SQLite abort") } }
+        initial
+    }
+    assert_eq(edited, initial)
+    let saved = require_store(store.read_note("doc"))
+    assert_eq(saved.version, initial.version)
+    assert_msg(saved.document.equals(before), "no partial write")
+    assert_eq(require_store(store.search(QueryFilter { text: Some(TextQuery.Fts("after OR fail")) })).len(), 0)
+    assert_eq(require_store(store.search(QueryFilter { text: Some(TextQuery.Phrase("before")) })).len(), 1)
+    require(inspect.exec("DROP TRIGGER fail_delta"))
+    let retried = require_store(store.apply_edit("doc", initial.version, before, after))
+    assert_eq(retried.version.intent_seq, 2)
+    assert_eq(retried.block_rows, 2)
+}
+
+fn verify_list_payloads() {
+    let directory = TestDirectory.create()
+    defer directory.close()
+    defer directory.remove("lists.db")
+    let path = directory.path("lists.db")
+    let store = require_store(Store.open(path))
+    defer require_ok(store.close())
+    let ordered = Block.leaf(NodeId.create(1), BlockKind.OrderedList(1), InlineContent.empty())
+    let large_start = BlockKind.OrderedList(7246615778448085476)
+    assert_msg(ordered.kind().hash() != large_start.hash(), "the legacy hash still distinguishes ordered-list starts")
+    let task = Block.leaf(NodeId.create(2), BlockKind.TaskList(false), InlineContent.empty())
+    let before = some(Document.create([ordered, task]))
+    let initial = require_store(store.create_note("lists", "", "", before))
+
+    // The original store wrote only the kind tag, span count, and child count.
+    let inspect = require(SqliteDb.open(path))
+    require(inspect.exec("UPDATE blocks SET payload = CASE block_id " ++
+        "WHEN 1 THEN X'070000000000000000000000000000000000000000000000' " ++
+        "WHEN 2 THEN X'080000000000000000000000000000000000000000000000' END; " ++
+        "UPDATE notes SET doc_hash = -5638544673605547869 WHERE note_id = 'lists'"))
+    require_ok(inspect.close())
+    let saved = require_store(store.read_note("lists"))
+    assert_msg(saved.document.equals(before), "legacy lists decode with their default state")
+    assert_eq(require_store(verify_store(path)).blocks, 2)
+
+    let after = some(Document.create([
+        some(ordered.with_kind(BlockKind.OrderedList(0))),
+        some(task.with_kind(BlockKind.TaskList(true))),
+    ]))
+    let edited = require_store(store.apply_edit("lists", initial.version, saved.document, after))
+    assert_eq(edited.block_rows, 2)
+    let reopened = require_store(Store.open(path))
+    defer require_ok(reopened.close())
+    assert_msg(require_store(reopened.read_note("lists")).document.equals(after), "list payloads survive reopening")
+    assert_eq(require_store(verify_store(path)).blocks, 2)
+}
+
+test "notebook CRUD, exact document round trip and version conflicts across connections" { verify_notebook_crud() }
+test "one leaf updates exactly one block row and preserves root storage" { verify_leaf_delta() }
+test "root order, reparenting, insertions and deletions survive reconstruction" { verify_tree_reconstruction() }
+test "a failed delta rolls back prior block writes and the intent sequence" { verify_delta_rollback() }
+test "legacy lists remain editable and list payloads round trip" { verify_list_payloads() }
+
+fn main() {
+    verify_notebook_crud()
+    verify_leaf_delta()
+    verify_tree_reconstruction()
+    verify_delta_rollback()
+    verify_list_payloads()
+}

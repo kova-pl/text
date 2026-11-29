@@ -1,0 +1,305 @@
+//! Version 1 block and order records. Integers are unsigned little-endian
+//! words; strings and lists start with a length word.
+
+package x.text.store
+
+import errors
+
+import std.bytes.{Bytes}
+import std.collections.{Vec}
+import std.mem.{__alloc_state, __free_state}
+import std.text.{is_valid_utf8}
+import x.text.doc.{Block, BlockKind, Document, InlineContent, InlineSpan, Mark, MarkSet, NodeId,
+    MARK_BOLD, MARK_ITALIC, MARK_CODE, MARK_STRIKE, MARK_HIGHLIGHT, MARK_INLINE_MATH}
+
+fn valid_text(value: String) -> bool {
+    return is_valid_utf8(value)
+}
+
+fn put_word(bytes: Bytes, word: u64) -> Result[void, StoreErr] {
+    let mut shift: u64 = 0
+    while shift < 64 {
+        bytes.push_byte(((word >> shift) & 255) as u8) catch |error| { return Err(StoreErr.from_bytes(error)) }
+        shift += 8
+    }
+    return Ok(void)
+}
+
+fn put_text(bytes: Bytes, value: String) -> Result[void, StoreErr] {
+    if !valid_text(value) { return Err(StoreErr.InvalidInput("invalid UTF-8 in document payload")) }
+    try put_word(bytes, value.len as u64)
+    bytes.append_str(value) catch |error| { return Err(StoreErr.from_bytes(error)) }
+    return Ok(void)
+}
+
+fn put_kind(bytes: Bytes, kind: BlockKind) -> Result[void, StoreErr] {
+    let key: u64 = match kind {
+        BlockKind.Paragraph => 1,
+        BlockKind.Heading(_) => 2,
+        BlockKind.CodeFence(_) => 3,
+        BlockKind.MathBlock => 4,
+        BlockKind.Quote => 5,
+        BlockKind.BulletList => 6,
+        // Verification checks the encoded bytes, so defaults keep the original tags.
+        BlockKind.OrderedList(1) => 7,
+        BlockKind.TaskList(false) => 8,
+        BlockKind.ThematicBreak => 9,
+        BlockKind.Table(_, _) => 10,
+        BlockKind.Figure(_, _) => 11,
+        BlockKind.Callout => 12,
+        BlockKind.OrderedList(_) => 13,
+        BlockKind.TaskList(_) => 14,
+    }
+    try put_word(bytes, key)
+    match kind {
+        BlockKind.Heading(level) => { try put_word(bytes, level as u64) },
+        BlockKind.CodeFence(language) => { try put_text(bytes, language) },
+        BlockKind.OrderedList(1) => {},
+        BlockKind.OrderedList(start) => { try put_word(bytes, start as u64) },
+        BlockKind.TaskList(true) => { try put_word(bytes, 1) },
+        BlockKind.Table(rows, cols) => {
+            try put_word(bytes, rows as u64)
+            try put_word(bytes, cols as u64)
+        },
+        BlockKind.Figure(source, caption) => {
+            try put_text(bytes, source)
+            try put_text(bytes, caption)
+        },
+        _ => {},
+    }
+    return Ok(void)
+}
+
+fn put_strings(bytes: Bytes, values: Vec[String]) -> Result[void, StoreErr] {
+    try put_word(bytes, values.len() as u64)
+    for value in values { try put_text(bytes, value) }
+    return Ok(void)
+}
+
+fn put_span(bytes: Bytes, span: InlineSpan) -> Result[void, StoreErr] {
+    let marks = span.marks()
+    let links = marks.links()
+    defer links.destroy()
+    let tags = marks.tags()
+    defer tags.destroy()
+    try put_text(bytes, span.text())
+    try put_word(bytes, marks.bits() as u64)
+    try put_strings(bytes, links)
+    try put_strings(bytes, tags)
+    return Ok(void)
+}
+
+fn encode_block(bytes: Bytes, block: Block) -> Result[void, StoreErr] {
+    try put_kind(bytes, block.kind())
+    let content = block.inline()
+    try put_word(bytes, content.span_count() as u64)
+    let mut pos = 0
+    while pos < content.span_count() {
+        let span = content.span(pos) orelse { return Err(StoreErr.Corrupt("missing inline span")) }
+        try put_span(bytes, span)
+        pos += 1
+    }
+    try put_word(bytes, block.child_count() as u64)
+    pos = 0
+    while pos < block.child_count() {
+        let child = block.child(pos) orelse { return Err(StoreErr.Corrupt("missing child")) }
+        try put_word(bytes, child.id().raw)
+        pos += 1
+    }
+    return Ok(void)
+}
+
+fn encode_roots(bytes: Bytes, document: Document) -> Result[void, StoreErr] {
+    let mut pos = 0
+    while pos < document.root_count() {
+        let root = document.root(pos) orelse { return Err(StoreErr.Corrupt("missing root")) }
+        try put_word(bytes, root.id().raw)
+        pos += 1
+    }
+    return Ok(void)
+}
+
+struct RecordReader {
+    bytes: Bytes,
+    pos: i64,
+}
+
+impl RecordReader {
+    fn remaining(self) -> i64 { return self.bytes.len() - self.pos }
+
+    fn word(mut self) -> Result[u64, StoreErr] {
+        if self.remaining() < 8 { return Err(StoreErr.Corrupt("truncated record word")) }
+        let mut word: u64 = 0
+        let mut shift: u64 = 0
+        while shift < 64 {
+            let byte = self.bytes.at(self.pos) orelse { return Err(StoreErr.Corrupt("truncated record byte")) }
+            word |= (byte as u64) << shift
+            shift += 8
+            self.pos += 1
+        }
+        return Ok(word)
+    }
+
+    fn count(mut self, min_width: i64) -> Result[i64, StoreErr] {
+        let count = try self.word()
+        if count > (self.remaining() / min_width) as u64 {
+            return Err(StoreErr.Corrupt("record length exceeds its payload"))
+        }
+        return Ok(count as i64)
+    }
+
+    fn text(mut self) -> Result[String, StoreErr] {
+        let length = try self.count(1)
+        let slice = self.bytes.slice(self.pos, self.pos + length) catch |error| { return Err(StoreErr.from_bytes(error)) }
+        defer slice.destroy()
+        self.pos += length
+        let value = slice.to_str() catch |error| { return Err(StoreErr.from_bytes(error)) }
+        return Ok(value)
+    }
+
+    fn kind(mut self) -> Result[BlockKind, StoreErr] {
+        let kind = match try self.word() {
+            1 => BlockKind.Paragraph,
+            2 => BlockKind.Heading((try self.word()) as i64),
+            3 => BlockKind.CodeFence(try self.text()),
+            4 => BlockKind.MathBlock,
+            5 => BlockKind.Quote,
+            6 => BlockKind.BulletList,
+            // The original list tags had no payload.
+            7 => BlockKind.OrderedList(1),
+            8 => BlockKind.TaskList(false),
+            9 => BlockKind.ThematicBreak,
+            10 => BlockKind.Table((try self.word()) as i64, (try self.word()) as i64),
+            11 => BlockKind.Figure(try self.text(), try self.text()),
+            12 => BlockKind.Callout,
+            13 => BlockKind.OrderedList((try self.word()) as i64),
+            14 => {
+                let checked = try self.word()
+                if checked > 1 { return Err(StoreErr.Corrupt("invalid task list state")) }
+                BlockKind.TaskList(checked == 1)
+            },
+            _ => { return Err(StoreErr.Corrupt("unknown block kind")) },
+        }
+        if !kind.is_valid() { return Err(StoreErr.Corrupt("invalid block kind payload")) }
+        return Ok(kind)
+    }
+
+    fn ids(mut self, count: i64) -> Result[Vec[NodeId], StoreErr] {
+        let ids = Vec[NodeId].with_capacity(count)
+        let mut pos = 0
+        while pos < count {
+            let word = self.word() catch |error| { ids.destroy() return Err(error) }
+            let id = NodeId.create(word)
+            if id.is_nil() {
+                ids.destroy()
+                return Err(StoreErr.Corrupt("nil block ID in order record"))
+            }
+            ids.push(id)
+            pos += 1
+        }
+        return Ok(ids)
+    }
+
+    fn mark_strings(mut self, marks: Vec[Mark], link: bool) -> Result[void, StoreErr] {
+        let count = try self.count(8)
+        let mut previous: Option[String] = None
+        let mut pos = 0
+        while pos < count {
+            let value = try self.text()
+            if let Some(before) = previous {
+                if compare_text(before, value) >= 0 { return Err(StoreErr.Corrupt("unordered mark payloads")) }
+            }
+            marks.push(if link { Mark.Link(value) } else { Mark.InlineTag(value) })
+            previous = Some(value)
+            pos += 1
+        }
+        return Ok(void)
+    }
+
+    fn span(mut self) -> Result[InlineSpan, StoreErr] {
+        let text = try self.text()
+        let bits = try self.word()
+        if text == "" || bits > 255 { return Err(StoreErr.Corrupt("invalid inline span")) }
+        let marks = Vec[Mark].create()
+        defer marks.destroy()
+        if bits & (MARK_BOLD as u64) != 0 { marks.push(Mark.Bold) }
+        if bits & (MARK_ITALIC as u64) != 0 { marks.push(Mark.Italic) }
+        if bits & (MARK_CODE as u64) != 0 { marks.push(Mark.Code) }
+        if bits & (MARK_STRIKE as u64) != 0 { marks.push(Mark.Strike) }
+        if bits & (MARK_HIGHLIGHT as u64) != 0 { marks.push(Mark.Highlight) }
+        if bits & (MARK_INLINE_MATH as u64) != 0 { marks.push(Mark.InlineMath) }
+        try self.mark_strings(marks, true)
+        try self.mark_strings(marks, false)
+        let mark_set = try with_slice[Mark, MarkSet](marks, |items| MarkSet.from_marks(items))
+        if (mark_set.bits() as u64) != bits { return Err(StoreErr.Corrupt("inconsistent mark flags")) }
+        let span = InlineSpan.create(text, mark_set) orelse { return Err(StoreErr.Corrupt("invalid span text")) }
+        return Ok(span)
+    }
+}
+
+fn compare_text(left: String, right: String) -> i64 {
+    let mut pos = 0
+    while pos < left.len && pos < right.len {
+        if left[pos] != right[pos] { return left[pos] as i64 - right[pos] as i64 }
+        pos += 1
+    }
+    return left.len - right.len
+}
+
+struct BlockRecord {
+    kind: BlockKind,
+    inline: InlineContent,
+    children: Vec[NodeId],
+}
+
+fn decode_block(bytes: Bytes) -> Result[BlockRecord, StoreErr] {
+    let mut reader = RecordReader { bytes: bytes, pos: 0 }
+    let kind = try reader.kind()
+    let count = try reader.count(32)
+    let spans = Vec[InlineSpan].with_capacity(count)
+    defer spans.destroy()
+    let mut pos = 0
+    while pos < count {
+        let span = try reader.span()
+        if let Some(previous) = spans.last() {
+            if previous.marks().equals(span.marks()) { return Err(StoreErr.Corrupt("unnormalized spans")) }
+        }
+        spans.push(span)
+        pos += 1
+    }
+    let inline = try with_slice[InlineSpan, InlineContent](spans, |items| InlineContent.create(items))
+    let size = try reader.count(8)
+    if reader.remaining() != size * 8 { return Err(StoreErr.Corrupt("trailing block record bytes")) }
+    let children = try reader.ids(size)
+    return Ok(BlockRecord { kind: kind, inline: inline, children: children })
+}
+
+fn decode_roots(bytes: Bytes) -> Result[Vec[NodeId], StoreErr] {
+    if bytes.len() % 8 != 0 { return Err(StoreErr.Corrupt("invalid root order length")) }
+    let mut reader = RecordReader { bytes: bytes, pos: 0 }
+    return reader.ids(bytes.len() / 8)
+}
+
+// Keel's current Vec API has no slice view. Bridge the native two-word slice
+// ABI only while calling a document constructor, which copies its input.
+fn with_slice[T, R](items: Vec[T], use: fn([]T) -> R) -> Result[R, StoreErr] {
+    let count = items.len()
+    if count == 0 { return Ok(use([])) }
+    let width = sizeof[T]()
+    if count > (9223372036854775807 - 16) / width { return Err(StoreErr.OutOfMemory) }
+    let header = __alloc_state(16 + count * width)
+    if header == 0 { return Err(StoreErr.OutOfMemory) }
+    defer __free_state(header)
+    let data = header + 16
+    unsafe {
+        ptr_store[i64](header, 0, data)
+        ptr_store[i64](header, 1, count)
+    }
+    let mut index = 0
+    for item in items {
+        unsafe { ptr_store[T](data, index, item) }
+        index += 1
+    }
+    let slice = unsafe { ptr_load[[]T](header, 0) }
+    return Ok(use(slice))
+}

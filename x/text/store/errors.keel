@@ -1,0 +1,59 @@
+//! Typed notebook storage failures.
+
+package x.text.store
+
+import x.sqlite.{SqliteError, SqliteErrorKind}
+import std.bytes.{BytesErr}
+import std.fs.{FsErr}
+
+pub enum StoreErr {
+    BackendUnavailable,
+    FtsUnavailable,
+    Closed,
+    Busy,
+    InvalidInput(String),
+    InvalidQuery(String),
+    NotFound,
+    AlreadyExists,
+    Conflict,
+    SequenceExhausted,
+    UnsupportedSchema(i64),
+    Corrupt(String),
+    OutOfMemory,
+    Sqlite(SqliteError),
+    FileSystem(FsErr),
+}
+
+impl StoreErr {
+    pub fn from(error: SqliteError) -> StoreErr {
+        return match error.kind {
+            SqliteErrorKind.BackendUnavailable => StoreErr.BackendUnavailable,
+            SqliteErrorKind.Closed => StoreErr.Closed,
+            SqliteErrorKind.Busy => StoreErr.Busy,
+            SqliteErrorKind.Locked => StoreErr.Busy,
+            SqliteErrorKind.Corrupt => StoreErr.Corrupt(error.message),
+            SqliteErrorKind.OutOfMemory => StoreErr.OutOfMemory,
+            _ => StoreErr.Sqlite(error),
+        }
+    }
+
+    // Keep diagnostics in the caller's arena when releasing verification scratch.
+    fn copy_diagnostic(self) -> StoreErr {
+        return match self {
+            StoreErr.Sqlite(sqlite) => StoreErr.Sqlite(SqliteError {
+                kind: sqlite.kind, code: sqlite.code, extended_code: sqlite.extended_code, message: sqlite.message ++ "",
+            }),
+            StoreErr.Corrupt(message) => StoreErr.Corrupt(message ++ ""),
+            StoreErr.InvalidInput(message) => StoreErr.InvalidInput(message ++ ""),
+            StoreErr.InvalidQuery(message) => StoreErr.InvalidQuery(message ++ ""),
+            _ => self,
+        }
+    }
+
+    fn from_bytes(error: BytesErr) -> StoreErr {
+        return match error {
+            BytesErr.OutOfMemory => StoreErr.OutOfMemory,
+            _ => StoreErr.Corrupt("invalid binary record"),
+        }
+    }
+}

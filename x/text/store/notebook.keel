@@ -1,0 +1,283 @@
+//! Local-first SQLite notebook persistence.
+
+package x.text.store
+
+import codec
+import backup
+import records
+import indexing
+
+import std.bytes.{Bytes}
+import std.mem.{ArenaMgr}
+import x.sqlite.{SqliteDb, SqliteValue}
+import x.text.doc.{BlockDelta, Document, compute_block_delta}
+
+pub struct WriteResult {
+    pub version: NoteVersion,
+    // Direct INSERT, UPDATE, and DELETE operations on block rows.
+    pub block_rows: i64,
+}
+
+// Owns one SQLite connection. Serialize calls on an instance. Independent
+// connections coordinate through SQLite and compare-and-swap note versions.
+pub struct Store {
+    db: SqliteDb,
+    backups: Option[BackupPolicy],
+}
+
+impl Store {
+    pub fn open(path: String) -> Result[Store, StoreErr] {
+        return Store.open_internal(path, None)
+    }
+
+    pub fn open_with_backups(path: String, policy: BackupPolicy) -> Result[Store, StoreErr] {
+        try validate_backup_policy(policy)
+        return Store.open_internal(path, Some(policy))
+    }
+
+    fn open_internal(path: String, backups: Option[BackupPolicy]) -> Result[Store, StoreErr] {
+        if !valid_path(path) { return Err(StoreErr.InvalidInput("expected a SQLite file path or :memory:")) }
+        let db = try open_db(path, StoreAccess.Create)
+        initialize(db) catch |error| {
+            db.close() catch |_| {}
+            return Err(error)
+        }
+        return Ok(Store { db: db, backups: backups })
+    }
+
+    pub fn backup(self, directory: String) -> Result[BackupSnapshot, StoreErr] {
+        return create_verified_backup(self.db, directory)
+    }
+
+    fn backup_after_write(self, intent: i64) -> void {
+        if let Some(policy) = self.backups {
+            if intent % policy.every_intents == 0 {
+                let outcome = match self.backup(policy.directory) {
+                    Ok(snapshot) => BackupOutcome.Saved(snapshot),
+                    Err(error) => BackupOutcome.Failed(error),
+                }
+                (policy.on_result)(intent, outcome)
+            }
+        }
+    }
+
+    pub fn close(self) -> Result[void, StoreErr] {
+        try self.db.close()
+        return Ok(void)
+    }
+
+    pub fn create_note(self, note_id: String, title: String, metadata: String, document: Document) -> Result[WriteResult, StoreErr] {
+        try validate_note_fields(note_id, title, metadata)
+        try validate_document_depth(document)
+        let db = self.db
+        try db.begin_immediate()
+        defer rollback(db)
+        if let Some(_) = try current_note(db, note_id) { return Err(StoreErr.AlreadyExists) }
+        let version = NoteVersion { revision: 1, intent_seq: try next_intent(db) }
+        try execute(db, "INSERT INTO notes(note_id,title,metadata,revision,intent_seq,doc_hash) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", [
+            SqliteValue.Text(note_id), SqliteValue.Text(title), SqliteValue.Text(metadata),
+            SqliteValue.Int(version.revision), SqliteValue.Int(version.intent_seq), SqliteValue.Int(document.hash() as i64),
+        ])
+        try write_roots(db, note_id, document)
+        let scratch = ArenaMgr.create(LAST_SEQUENCE)
+        defer scratch.destroy()
+        let delta = with (mem: scratch) { compute_block_delta(Document.empty(), document) }
+        let block_rows = try write_blocks(db, note_id, delta, document)
+        try db.commit()
+        self.backup_after_write(version.intent_seq)
+        return Ok(WriteResult { version: version, block_rows: block_rows })
+    }
+
+    pub fn read_note(self, note_id: String) -> Result[Note, StoreErr] {
+        try validate_note_id(note_id)
+        try self.db.begin()
+        defer rollback(self.db)
+        let note = try load_note(self.db, note_id)
+        try self.db.commit()
+        return Ok(note)
+    }
+
+    // Persist the delta between immutable snapshots. The expected version
+    // and base document must describe the persisted note.
+    pub fn apply_edit(self, note_id: String, expected: NoteVersion, before: Document, after: Document) -> Result[WriteResult, StoreErr] {
+        try validate_note_id(note_id)
+        try validate_document_depth(after)
+        let db = self.db
+        try db.begin_immediate()
+        defer rollback(db)
+        let current = try require_version(db, note_id, expected)
+        if current.doc_hash != before.hash() { return Err(StoreErr.Conflict) }
+        let version = try advance_version(db, expected)
+        let scratch = ArenaMgr.create(LAST_SEQUENCE)
+        defer scratch.destroy()
+        let delta = with (mem: scratch) { compute_block_delta(before, after) }
+        let block_rows = try write_blocks(db, note_id, delta, after)
+        if delta.root_order_changed() { try write_roots(db, note_id, after) }
+        try execute(db, "UPDATE notes SET revision=?2, intent_seq=?3, doc_hash=?4 WHERE note_id=?1", [
+            SqliteValue.Text(note_id), SqliteValue.Int(version.revision), SqliteValue.Int(version.intent_seq),
+            SqliteValue.Int(after.hash() as i64),
+        ])
+        try db.commit()
+        self.backup_after_write(version.intent_seq)
+        return Ok(WriteResult { version: version, block_rows: block_rows })
+    }
+
+    pub fn update_note(self, note_id: String, expected: NoteVersion, title: String, metadata: String) -> Result[NoteVersion, StoreErr] {
+        try validate_note_fields(note_id, title, metadata)
+        let db = self.db
+        try db.begin_immediate()
+        defer rollback(db)
+        try require_version(db, note_id, expected)
+        let version = try advance_version(db, expected)
+        try execute(db, "UPDATE notes SET revision=?2, intent_seq=?3, title=?4, metadata=?5 WHERE note_id=?1", [
+            SqliteValue.Text(note_id), SqliteValue.Int(version.revision), SqliteValue.Int(version.intent_seq),
+            SqliteValue.Text(title), SqliteValue.Text(metadata),
+        ])
+        try db.commit()
+        self.backup_after_write(version.intent_seq)
+        return Ok(version)
+    }
+
+    // Returns the committed deletion's notebook-wide intent sequence.
+    pub fn delete_note(self, note_id: String, expected: NoteVersion) -> Result[i64, StoreErr] {
+        try validate_note_id(note_id)
+        let db = self.db
+        try db.begin_immediate()
+        defer rollback(db)
+        try require_version(db, note_id, expected)
+        let intent = try next_intent(db)
+        try execute(db, "DELETE FROM notes WHERE note_id=?1", [SqliteValue.Text(note_id)])
+        try db.commit()
+        self.backup_after_write(intent)
+        return Ok(intent)
+    }
+}
+
+fn validate_note_id(note_id: String) -> Result[void, StoreErr] {
+    if note_id == "" || !valid_text(note_id) { return Err(StoreErr.InvalidInput("invalid note ID")) }
+    return Ok(void)
+}
+
+fn validate_note_fields(note_id: String, title: String, metadata: String) -> Result[void, StoreErr] {
+    try validate_note_id(note_id)
+    if !valid_text(title) || !valid_text(metadata) { return Err(StoreErr.InvalidInput("invalid title or metadata UTF-8")) }
+    return Ok(void)
+}
+
+fn initialize(db: SqliteDb) -> Result[void, StoreErr] {
+    try db.begin_immediate()
+    defer rollback(db)
+    let application = try scalar(db, "PRAGMA application_id")
+    let version = try scalar(db, "PRAGMA user_version")
+    if application == 0 && version == 0 && (try scalar(db, "SELECT count(*) FROM sqlite_master")) == 0 {
+        try create_schema(db)
+        try require_search_index(db)
+        try db.exec("PRAGMA application_id=1263818836; PRAGMA user_version=1")
+    } else {
+        try check_schema(application, version)
+        try require_search_index(db)
+    }
+    try db.commit()
+    // SQLite returns "memory" for an in-memory database.
+    let rows = try db.query("PRAGMA journal_mode=WAL")
+    defer rows.destroy()
+    let mode = rows.get_str(0, 0) orelse ""
+    if mode != "wal" && mode != "memory" { return Err(StoreErr.Corrupt("SQLite could not enable WAL")) }
+    return Ok(void)
+}
+
+fn create_schema(db: SqliteDb) -> Result[void, StoreErr] {
+    try db.exec("CREATE TABLE store_state ( " ++
+        "id INTEGER PRIMARY KEY CHECK(id = 1), intent_seq INTEGER NOT NULL CHECK(intent_seq >= 0) " ++
+        ")")
+    try db.exec("INSERT INTO store_state VALUES (1, 0)")
+    try db.exec("CREATE TABLE notes ( " ++
+        "entry_id INTEGER PRIMARY KEY, note_id TEXT NOT NULL UNIQUE CHECK(length(note_id) > 0), " ++
+        "title TEXT NOT NULL, metadata TEXT NOT NULL, " ++
+        "revision INTEGER NOT NULL CHECK(revision > 0), " ++
+        "intent_seq INTEGER NOT NULL UNIQUE CHECK(intent_seq >= revision), " ++
+        "doc_hash INTEGER NOT NULL " ++
+        ")")
+    try db.exec("CREATE TABLE root_order ( " ++
+        "note_id TEXT PRIMARY KEY NOT NULL REFERENCES notes(note_id) ON DELETE CASCADE, " ++
+        "ids BLOB NOT NULL " ++
+        ")")
+    try db.exec("CREATE TABLE blocks ( " ++
+        "entry_id INTEGER PRIMARY KEY, note_id TEXT NOT NULL REFERENCES notes(note_id) ON DELETE CASCADE, " ++
+        "block_id INTEGER NOT NULL CHECK(block_id != 0), " ++
+        "parent_id INTEGER NOT NULL, " ++
+        "payload BLOB NOT NULL, plain_text TEXT NOT NULL, attributes TEXT NOT NULL, " ++
+        "UNIQUE(note_id, block_id) " ++
+        ")")
+    return create_search_schema(db)
+}
+
+fn current_note(db: SqliteDb, note_id: String) -> Result[Option[StoredVersion], StoreErr] {
+    let rows = try query_rows(db, "SELECT revision, intent_seq, doc_hash FROM notes WHERE note_id=?1", [SqliteValue.Text(note_id)])
+    defer rows.destroy()
+    if rows.row_count() == 0 { return Ok(None) }
+    return Ok(Some(try read_version(rows, 0)))
+}
+
+fn require_version(db: SqliteDb, note_id: String, expected: NoteVersion) -> Result[StoredVersion, StoreErr] {
+    let current = (try current_note(db, note_id)) orelse { return Err(StoreErr.NotFound) }
+    if current.version != expected { return Err(StoreErr.Conflict) }
+    return Ok(current)
+}
+
+fn next_intent(db: SqliteDb) -> Result[i64, StoreErr] {
+    let previous = try scalar(db, "SELECT intent_seq FROM store_state WHERE id=1")
+    if previous < 0 { return Err(StoreErr.Corrupt("invalid notebook intent sequence")) }
+    if previous == LAST_SEQUENCE { return Err(StoreErr.SequenceExhausted) }
+    let next = previous + 1
+    try execute(db, "UPDATE store_state SET intent_seq=?1 WHERE id=1", [SqliteValue.Int(next)])
+    return Ok(next)
+}
+
+fn advance_version(db: SqliteDb, current: NoteVersion) -> Result[NoteVersion, StoreErr] {
+    if current.revision == LAST_SEQUENCE { return Err(StoreErr.SequenceExhausted) }
+    return Ok(NoteVersion { revision: current.revision + 1, intent_seq: try next_intent(db) })
+}
+
+fn write_roots(db: SqliteDb, note_id: String, document: Document) -> Result[void, StoreErr] {
+    let bytes = Bytes.create() catch |error| { return Err(StoreErr.from_bytes(error)) }
+    defer bytes.destroy()
+    try encode_roots(bytes, document)
+    try execute(db, "INSERT INTO root_order VALUES (?1, ?2) ON CONFLICT(note_id) DO UPDATE SET ids=excluded.ids",
+        [SqliteValue.Text(note_id), SqliteValue.Blob(bytes)])
+    return Ok(void)
+}
+
+fn write_blocks(db: SqliteDb, note_id: String, delta: BlockDelta, after: Document) -> Result[i64, StoreErr] {
+    let mut touched = 0
+    let mut pos = 0
+    while pos < delta.len() {
+        let change = delta.change(pos) orelse { return Err(StoreErr.Corrupt("missing block delta entry")) }
+        let id = SqliteValue.Int(change.id.raw as i64)
+        let mut count = 0
+        if let Some(revision) = change.after {
+            let block = after.block(change.id) orelse { return Err(StoreErr.Corrupt("missing changed block")) }
+            let bytes = Bytes.create() catch |error| { return Err(StoreErr.from_bytes(error)) }
+            defer bytes.destroy()
+            try encode_block(bytes, block)
+            let scratch = ArenaMgr.create(LAST_SEQUENCE)
+            defer scratch.destroy()
+            let projection = with (mem: scratch) { project_block(block) }
+            let sql = if change.before == None {
+                "INSERT INTO blocks(note_id,block_id,parent_id,payload,plain_text,attributes) VALUES (?1,?2,?3,?4,?5,?6)"
+            } else {
+                "UPDATE blocks SET parent_id=?3,payload=?4,plain_text=?5,attributes=?6 WHERE note_id=?1 AND block_id=?2"
+            }
+            count = try execute(db, sql, [SqliteValue.Text(note_id), id,
+                SqliteValue.Int(revision.parent_id.raw as i64), SqliteValue.Blob(bytes),
+                SqliteValue.Text(projection.plain_text), SqliteValue.Text(projection.attributes)])
+            if count == 1 { try replace_tags(db, note_id, change.id, change.before != None, projection.tags) }
+        } else {
+            count = try execute(db, "DELETE FROM blocks WHERE note_id=?1 AND block_id=?2", [SqliteValue.Text(note_id), id])
+        }
+        if count != 1 { return Err(StoreErr.Corrupt("block delta matched the wrong number of rows")) }
+        touched += count
+        pos += 1
+    }
+    return Ok(touched)
+}

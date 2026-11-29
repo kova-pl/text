@@ -1,0 +1,37 @@
+//! End-to-end smoke entry point for keelc run.
+
+package tests.store
+
+import support
+
+import x.text.doc.{Document}
+import x.text.store.{QueryFilter, Store, TextQuery, restore_backup, verify_backup, verify_store}
+
+fn main() -> i64 {
+    let directory = TestDirectory.create()
+    defer directory.close()
+    defer directory.remove("notebook.sqlite")
+    let path = directory.path("notebook.sqlite")
+    let store = require_store(Store.open(path))
+    defer require_ok(store.close())
+
+    let before = some(Document.create([block_text(1, "Hello #draft")]))
+    let first = require_store(store.create_note("welcome", "Local notebook", "{}", before))
+    let after = some(before.replace_block(block_text(1, "你好 #review")))
+    let edited = require_store(store.apply_edit("welcome", first.version, before, after))
+    assert_eq(edited.block_rows, 1)
+    let hits = require_store(store.search(QueryFilter { text: Some(TextQuery.Phrase("你好")), tag: Some("review") }))
+    assert_eq(hits.len(), 1)
+
+    let snapshot = require_store(store.backup(directory.path(".")))
+    defer directory.remove_generation(snapshot.path)
+    assert_eq(require_store(verify_store(path)), snapshot.report)
+    assert_eq(require_store(verify_backup(snapshot.path, directory.path("."))).crc32, snapshot.crc32)
+    let restored = require_store(restore_backup(snapshot.path, directory.path(".")))
+    defer directory.remove_generation(restored.path)
+    let recovered = require_store(Store.open(restored.path))
+    defer require_ok(recovered.close())
+    assert_msg(require_store(recovered.read_note("welcome")).document.equals(after), "recovered document")
+    println("x.text.store smoke PASS")
+    return 0
+}

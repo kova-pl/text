@@ -38,8 +38,16 @@ impl BlockKind {
             BlockKind.MathBlock => mix_hash(FNV_OFFSET, 4),
             BlockKind.Quote => mix_hash(FNV_OFFSET, 5),
             BlockKind.BulletList => mix_hash(FNV_OFFSET, 6),
-            BlockKind.OrderedList(start) => mix_hash(mix_hash(FNV_OFFSET, 7), start as u64),
-            BlockKind.TaskList(checked) => mix_hash(mix_hash(FNV_OFFSET, 8), if checked { 1 } else { 0 }),
+            // Default list states keep their hashes from the original notebook format.
+            BlockKind.OrderedList(start) => {
+                let legacy = mix_hash(FNV_OFFSET, 7)
+                if start == 1 { return legacy }
+                let hash = mix_hash(legacy, start as u64)
+                // Reuse the former hash of start 1 if the hashes coincide.
+                if hash == legacy { mix_hash(legacy, 1) } else { hash }
+            },
+            BlockKind.TaskList(false) => mix_hash(FNV_OFFSET, 8),
+            BlockKind.TaskList(true) => mix_hash(mix_hash(FNV_OFFSET, 8), 1),
             BlockKind.ThematicBreak => mix_hash(FNV_OFFSET, 9),
             BlockKind.Table(rows, cols) =>
                 mix_hash(mix_hash(mix_hash(FNV_OFFSET, 10), rows as u64), cols as u64),

@@ -1,3 +1,8 @@
-//! Local-first SQLite notebook persistence, FTS5 indexing, and verified backups.
+//! Local-first SQLite notebook persistence, FTS5 search, and verified backups.
 
 package x.text.store
+
+import backup
+import records
+import notebook
+import search

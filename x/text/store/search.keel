@@ -1,0 +1,271 @@
+//! Structured title and block search backed by SQLite FTS5.
+
+package x.text.store
+
+import notebook
+
+import std.collections.{Vec}
+import std.text.{byte_slice, find_byte_offset, join, replace_all, starts_with}
+import x.sqlite.{SqliteDb, SqliteRows, SqliteValue}
+import x.text.doc.{NodeId}
+
+pub enum TextQuery {
+    // Tokenize as one literal phrase using SQLite's unicode61 tokenizer.
+    Phrase(String),
+    // SQLite FTS5 syntax, including boolean, prefix and column queries.
+    Fts(String),
+}
+
+pub enum ParentScope {
+    Any,
+    Roots,
+    ChildrenOf(NodeId),
+}
+
+pub struct QueryFilter {
+    pub text: Option[TextQuery] = None,
+    // Exact UTF-8 tag name. A leading hash is optional.
+    pub tag: Option[String] = None,
+    pub note_id: Option[String] = None,
+    pub parent: ParentScope = ParentScope.Any,
+    pub limit: i64 = 50,
+    pub offset: i64 = 0,
+}
+
+pub enum SearchTarget {
+    Title,
+    Block(NodeId, NodeId), // block ID and parent ID (nil for roots)
+}
+
+pub enum SnippetField {
+    Title,
+    BlockText,
+    Attributes,
+}
+
+pub struct SearchMatch {
+    // Half-open UTF-8 byte offsets in the returned snippet.
+    pub start: i64,
+    pub end: i64,
+}
+
+pub struct SearchHit {
+    pub note_id: String,
+    pub title: String,
+    pub target: SearchTarget,
+    pub field: SnippetField,
+    pub snippet: String,
+    pub matches: Vec[SearchMatch],
+    pub rank: f64,
+}
+
+impl Store {
+    // Ties sort by note ID (binary order), then title before blocks, then
+    // ascending unsigned block ID. Tag and parent scopes only return blocks.
+    pub fn search(self, filter: QueryFilter) -> Result[Vec[SearchHit], StoreErr] {
+        let tag = try query_tag(filter.tag)
+        let parent = try query_parent(filter.parent)
+        let expression = try query_expression(filter)
+        let titles = filter.tag == None && filter.parent == ParentScope.Any
+        let db = self.db
+        try db.begin()
+        defer rollback(db)
+        let hits = try collect_hits(db, filter, tag, parent, expression, titles)
+        db.commit() catch |error| {
+            destroy_hits(hits)
+            return Err(StoreErr.from(error))
+        }
+        return Ok(hits)
+    }
+}
+
+fn query_tag(tag: Option[String]) -> Result[SqliteValue, StoreErr] {
+    let value = tag orelse { return Ok(SqliteValue.Null) }
+    let name = if starts_with(value, "#") { byte_slice(value, 1, value.len) } else { value }
+    if name == "" || !valid_text(name) { return Err(StoreErr.InvalidQuery("invalid tag name")) }
+    return Ok(SqliteValue.Text(name))
+}
+
+fn query_parent(parent: ParentScope) -> Result[SqliteValue, StoreErr] {
+    return match parent {
+        ParentScope.Any => Ok(SqliteValue.Null),
+        ParentScope.Roots => Ok(SqliteValue.Int(0)),
+        ParentScope.ChildrenOf(id) => {
+            if id.is_nil() { return Err(StoreErr.InvalidQuery("parent block ID must be nonzero")) }
+            Ok(SqliteValue.Int(id.raw as i64))
+        },
+    }
+}
+
+fn query_expression(filter: QueryFilter) -> Result[Option[String], StoreErr] {
+    if filter.limit < 0 || filter.offset < 0 { return Err(StoreErr.InvalidQuery("negative pagination")) }
+    if let Some(id) = filter.note_id {
+        if id == "" || !valid_text(id) { return Err(StoreErr.InvalidQuery("invalid note scope")) }
+    }
+    let text = filter.text orelse { return Ok(None) }
+    let value = match text { TextQuery.Phrase(s) => s, TextQuery.Fts(s) => s }
+    if value == "" || !valid_text(value) { return Err(StoreErr.InvalidQuery("invalid search text")) }
+    return Ok(Some(match text {
+        TextQuery.Phrase(_) => "\"" ++ replace_all(value, "\"", "\"\"") ++ "\"",
+        TextQuery.Fts(_) => value,
+    }))
+}
+
+fn fts_snippet(table: String, column: String) -> String {
+    return "snippet(" ++ table ++ "," ++ column ++ ",?7,?8,'…',24)"
+}
+
+fn marker_collision(column: String) -> String {
+    return "(instr(" ++ column ++ ",?7)>0 OR instr(" ++ column ++ ",?8)>0)"
+}
+
+fn preview(column: String) -> String {
+    return "substr(" ++ column ++ ",1,160) || CASE WHEN length(" ++ column ++ ")>160 THEN '…' ELSE '' END"
+}
+
+fn title_query(full_text: bool) -> String {
+    let from = " FROM notes n, scope s WHERE (s.note IS NULL OR n.note_id=s.note)"
+    let columns = "SELECT n.note_id AS note_id,n.title,0 AS kind,0 AS block_id,0 AS parent_id,0 AS field,"
+    if !full_text { return columns ++ preview("n.title") ++ " AS excerpt,0.0 AS relevance,0 AS collision" ++ from }
+    return columns ++ fts_snippet("note_fts", "0") ++ " AS excerpt,bm25(note_fts) AS relevance," ++
+        marker_collision("n.title") ++ " AS collision FROM note_fts JOIN notes n ON n.entry_id=note_fts.rowid, scope s " ++
+        "WHERE note_fts MATCH ?6 AND (s.note IS NULL OR n.note_id=s.note)"
+}
+
+fn block_query(full_text: bool, tagged: bool) -> String {
+    let columns = "SELECT n.note_id AS note_id,n.title,1 AS kind,b.block_id AS block_id,b.parent_id AS parent_id,"
+    let scope = " JOIN notes n ON n.note_id=b.note_id, scope s WHERE " ++
+        "(s.note IS NULL OR b.note_id=s.note) AND (s.parent IS NULL OR b.parent_id=s.parent)"
+    let tag_join = if tagged { " JOIN block_tags t ON t.note_id=b.note_id AND t.block_id=b.block_id" } else { "" }
+    let tag_where = if tagged { " AND t.tag=s.tag" } else { "" }
+    if !full_text {
+        return columns ++ "1 AS field," ++ preview("b.plain_text") ++ " AS excerpt,0.0 AS relevance,0 AS collision" ++
+            " FROM blocks b" ++ tag_join ++ scope ++ tag_where
+    }
+    let body = fts_snippet("block_fts", "1")
+    let attrs = fts_snippet("block_fts", "2")
+    let has_match = "instr(" ++ body ++ ",?7)>0"
+    return columns ++ "CASE WHEN " ++ has_match ++ " THEN 1 ELSE 2 END AS field," ++
+        "CASE WHEN " ++ has_match ++ " THEN " ++ body ++ " ELSE " ++ attrs ++ " END AS excerpt," ++
+        "bm25(block_fts,0.0,1.0,0.5) AS relevance,(" ++ marker_collision("b.plain_text") ++ " OR " ++
+        marker_collision("b.attributes") ++ ") AS collision FROM block_fts JOIN blocks b ON b.entry_id=block_fts.rowid" ++
+        tag_join ++ scope ++ tag_where ++ " AND block_fts MATCH ?6"
+}
+
+fn collect_hits(db: SqliteDb, filter: QueryFilter, tag: SqliteValue, parent: SqliteValue,
+    expression: Option[String], titles: bool) -> Result[Vec[SearchHit], StoreErr] {
+    let note = match filter.note_id { Some(id) => SqliteValue.Text(id), None => SqliteValue.Null }
+    let match_text = expression != None
+    let blocks = block_query(match_text, filter.tag != None)
+    let entries = if titles { title_query(match_text) ++ " UNION ALL " ++ blocks } else { blocks }
+    let sql = "WITH scope(note,parent,tag) AS (VALUES (?1,?2,?3)) SELECT * FROM (" ++ entries ++
+        ") ORDER BY relevance,note_id COLLATE BINARY,kind,(block_id<0),block_id LIMIT ?4 OFFSET ?5"
+    let limit = SqliteValue.Int(filter.limit)
+    let offset = SqliteValue.Int(filter.offset)
+    if let Some(text) = expression {
+        // Source text can contain marker strings. Retry the same page with
+        // longer markers until none occur in the selected rows' source.
+        let mut suffix = ""
+        while true {
+            let open = "<ktext-open" ++ suffix ++ ">"
+            let close = "{ktext-close" ++ suffix ++ "}"
+            let rows = query_rows(db, sql, [note, parent, tag, limit, offset,
+                SqliteValue.Text(text), SqliteValue.Text(open), SqliteValue.Text(close)]) catch |error| {
+                return Err(search_error(error))
+            }
+            defer rows.destroy()
+            if !(try has_marker_collision(rows)) { return decode_hits(rows, open, close) }
+            suffix = suffix ++ "x"
+        }
+    }
+    let rows = try query_rows(db, sql, [note, parent, tag, limit, offset])
+    defer rows.destroy()
+    return decode_hits(rows, "", "")
+}
+
+fn search_error(error: StoreErr) -> StoreErr {
+    if let StoreErr.Sqlite(sqlite) = error {
+        if starts_with(sqlite.message, "fts5: syntax error") ||
+            starts_with(sqlite.message, "unterminated string") ||
+            starts_with(sqlite.message, "no such column:") ||
+            starts_with(sqlite.message, "unknown special query") ||
+            starts_with(sqlite.message, "fts5: phrase queries") {
+            return StoreErr.InvalidQuery(sqlite.message)
+        }
+    }
+    return fts_error(error)
+}
+
+fn has_marker_collision(rows: SqliteRows) -> Result[bool, StoreErr] {
+    let mut row = 0
+    while row < rows.row_count() {
+        if (try integer(rows, row, 8)) != 0 { return Ok(true) }
+        row += 1
+    }
+    return Ok(false)
+}
+
+fn decode_hits(rows: SqliteRows, open: String, close: String) -> Result[Vec[SearchHit], StoreErr] {
+    let hits = Vec[SearchHit].with_capacity(rows.row_count())
+    let mut row = 0
+    while row < rows.row_count() {
+        let hit = decode_hit(rows, row, open, close) catch |error| {
+            destroy_hits(hits)
+            return Err(error)
+        }
+        hits.push(hit)
+        row += 1
+    }
+    return Ok(hits)
+}
+
+fn destroy_hits(hits: Vec[SearchHit]) -> void {
+    for hit in hits { hit.matches.destroy() }
+    hits.destroy()
+}
+
+fn decode_hit(rows: SqliteRows, row: i64, open: String, close: String) -> Result[SearchHit, StoreErr] {
+    let note_id = try stored_text(rows, row, 0)
+    let title = try stored_text(rows, row, 1)
+    let kind = try integer(rows, row, 2)
+    let target = if kind == 0 { SearchTarget.Title } else {
+        SearchTarget.Block(NodeId.create((try integer(rows, row, 3)) as u64), NodeId.create((try integer(rows, row, 4)) as u64))
+    }
+    let field = match try integer(rows, row, 5) {
+        0 => SnippetField.Title,
+        1 => SnippetField.BlockText,
+        2 => SnippetField.Attributes,
+        _ => { return Err(StoreErr.Corrupt("invalid search snippet field")) },
+    }
+    let excerpt = try stored_text(rows, row, 6)
+    let rank = rows.get_f64(row, 7) orelse { return Err(StoreErr.Corrupt("missing search rank")) }
+    let matches = Vec[SearchMatch].create()
+    let snippet = unmark(excerpt, open, close, matches) catch |error| {
+        matches.destroy()
+        return Err(error)
+    }
+    return Ok(SearchHit {
+        note_id: note_id, title: title, target: target, field: field, snippet: snippet, matches: matches, rank: rank,
+    })
+}
+
+fn unmark(excerpt: String, open: String, close: String, matches: Vec[SearchMatch]) -> Result[String, StoreErr] {
+    if open == "" { return Ok(excerpt) }
+    let parts = Vec[String].create()
+    defer parts.destroy()
+    let mut pos = 0
+    let mut offset = 0
+    while let Some(start) = find_byte_offset(excerpt, open, pos) {
+        let from = start + open.len
+        let end = find_byte_offset(excerpt, close, from) orelse { return Err(StoreErr.Corrupt("unterminated search highlight")) }
+        parts.push(byte_slice(excerpt, pos, start))
+        parts.push(byte_slice(excerpt, from, end))
+        offset += start - pos
+        matches.push(SearchMatch { start: offset, end: offset + end - from })
+        offset += end - from
+        pos = end + close.len
+    }
+    if parts.is_empty() { return Ok(excerpt) }
+    parts.push(byte_slice(excerpt, pos, excerpt.len))
+    return Ok(join(parts, ""))
+}

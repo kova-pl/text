@@ -3,5 +3,5 @@
     version: "0.1.0",
     keel: "0.2.0",
     paths: ["x", "cmd", "tests", "docs", "keel.mod"],
-    capabilities: [],
+    capabilities: [.ffi, .unsafe],
 }

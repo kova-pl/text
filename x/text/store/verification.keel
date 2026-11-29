@@ -1,0 +1,141 @@
+//! SQLite integrity and application-level round-trip verification.
+
+package x.text.store
+
+import records
+import indexing
+
+import std.bytes.{Bytes}
+import std.collections.{HashSet}
+import std.mem.{ArenaMgr}
+import x.sqlite.{SqliteDb, SqliteRows, SqliteValue}
+import x.text.doc.{NodeId}
+
+pub struct StoreReport {
+    pub notes: i64,
+    pub blocks: i64,
+    pub intent_seq: i64,
+}
+
+// Verify a consistent read-only view of an existing notebook.
+pub fn verify_store(path: String) -> Result[StoreReport, StoreErr] {
+    if !valid_path(path) || path == ":memory:" { return Err(StoreErr.InvalidInput("expected an existing notebook file")) }
+    return verify_path(path, false)
+}
+
+fn verify_path(path: String, check_postings: bool) -> Result[StoreReport, StoreErr] {
+    let db = try open_db(path, if check_postings { StoreAccess.Existing } else { StoreAccess.ReadOnly })
+    defer { db.close() catch |_| {} }
+    let scratch = ArenaMgr.create(LAST_SEQUENCE)
+    defer scratch.destroy()
+    let result = with (mem: scratch) { verify_connection(db, check_postings) }
+    let report = result catch |error| { return Err(error.copy_diagnostic()) }
+    return Ok(report)
+}
+
+fn verify_connection(db: SqliteDb, check_postings: bool) -> Result[StoreReport, StoreErr] {
+    if check_postings { try db.begin_immediate() } else { try db.begin() }
+    defer rollback(db)
+    try check_schema(try scalar(db, "PRAGMA application_id"), try scalar(db, "PRAGMA user_version"))
+    try check_integrity(db)
+    try require_search_index(db)
+    if check_postings {
+        // External-content FTS5 integrity-check with rank=1 also checks the
+        // postings against the content. This command needs a writable handle.
+        try db.exec("INSERT INTO note_fts(note_fts,rank) VALUES ('integrity-check',1)")
+        try db.exec("INSERT INTO block_fts(block_fts,rank) VALUES ('integrity-check',1)")
+    }
+    let intent = try scalar(db, "SELECT intent_seq FROM store_state WHERE id=1")
+    if intent < 0 || (try scalar(db, "SELECT count(*) FROM store_state")) != 1 {
+        return Err(StoreErr.Corrupt("invalid notebook intent sequence"))
+    }
+
+    let notes = try db.query("SELECT note_id,length(CAST(note_id AS BLOB)),length(CAST(title AS BLOB)), " ++
+        "length(CAST(metadata AS BLOB)) FROM notes ORDER BY note_id")
+    defer notes.destroy()
+    let mut blocks = 0
+    let mut row = 0
+    while row < notes.row_count() {
+        let scratch = ArenaMgr.create(LAST_SEQUENCE)
+        defer scratch.destroy()
+        let result = with (mem: scratch) { verify_note(db, notes, row, intent) }
+        let count = result catch |error| { return Err(error.copy_diagnostic()) }
+        blocks += count
+        row += 1
+    }
+    if (try scalar(db, "SELECT count(*) FROM root_order")) != notes.row_count() ||
+        (try scalar(db, "SELECT count(*) FROM blocks")) != blocks {
+        return Err(StoreErr.Corrupt("orphaned document records"))
+    }
+    return Ok(StoreReport { notes: notes.row_count(), blocks: blocks, intent_seq: intent })
+}
+
+fn check_integrity(db: SqliteDb) -> Result[void, StoreErr] {
+    let integrity = try db.query("PRAGMA integrity_check")
+    defer integrity.destroy()
+    if integrity.row_count() != 1 || integrity.get_str(0, 0) != Some("ok") {
+        let message = integrity.get_str(0, 0) orelse "SQLite integrity check failed"
+        return Err(StoreErr.Corrupt(message ++ ""))
+    }
+    let keys = try db.query("PRAGMA foreign_key_check")
+    defer keys.destroy()
+    if keys.row_count() != 0 { return Err(StoreErr.Corrupt("SQLite foreign key check failed")) }
+    return Ok(void)
+}
+
+fn verify_note(db: SqliteDb, notes: SqliteRows, row: i64, intent: i64) -> Result[i64, StoreErr] {
+    let id = try stored_text(notes, row, 0)
+    if id == "" || id.len != (try integer(notes, row, 1)) {
+        return Err(StoreErr.Corrupt("invalid stored note ID"))
+    }
+    let note = try load_note(db, id)
+    if note.version.intent_seq > intent || note.title.len != (try integer(notes, row, 2)) ||
+        note.metadata.len != (try integer(notes, row, 3)) {
+        return Err(StoreErr.Corrupt("invalid stored note metadata or intent"))
+    }
+    let rows = try query_rows(db, "SELECT block_id,payload,plain_text,attributes," ++
+        "length(CAST(plain_text AS BLOB)),length(CAST(attributes AS BLOB)) FROM blocks WHERE note_id=?1",
+        [SqliteValue.Text(id)])
+    defer rows.destroy()
+    let mut index = 0
+    while index < rows.row_count() {
+        try verify_block_row(db, note, rows, index)
+        index += 1
+    }
+    return Ok(rows.row_count())
+}
+
+fn verify_block_row(db: SqliteDb, note: Note, rows: SqliteRows, row: i64) -> Result[void, StoreErr] {
+    let id = NodeId.create((try integer(rows, row, 0)) as u64)
+    let block = note.document.block(id) orelse { return Err(StoreErr.Corrupt("unknown block in round trip")) }
+    let expected = rows.get_bytes(row, 1) orelse { return Err(StoreErr.Corrupt("missing stored block payload")) }
+    let bytes = Bytes.owned_with_capacity(0) catch |error| { return Err(StoreErr.from_bytes(error)) }
+    defer bytes.destroy()
+    try encode_block(bytes, block)
+    if !bytes.eq(expected) { return Err(StoreErr.Corrupt("block payload changed in round trip")) }
+    let projection = project_block(block)
+    if rows.get_str(row, 2) != Some(projection.plain_text) || rows.get_str(row, 3) != Some(projection.attributes) ||
+        projection.plain_text.len != (try integer(rows, row, 4)) || projection.attributes.len != (try integer(rows, row, 5)) {
+        return Err(StoreErr.Corrupt("block search content does not match its payload"))
+    }
+    return verify_tags(db, note.note_id, id, projection)
+}
+
+fn verify_tags(db: SqliteDb, note_id: String, id: NodeId, projection: SearchProjection) -> Result[void, StoreErr] {
+    let tags = try query_rows(db, "SELECT tag,length(CAST(tag AS BLOB)) FROM block_tags WHERE note_id=?1 AND block_id=?2",
+        [SqliteValue.Text(note_id), SqliteValue.Int(id.raw as i64)])
+    defer tags.destroy()
+    if tags.row_count() != projection.tags.len() { return Err(StoreErr.Corrupt("incorrect block tag count")) }
+    let pending = HashSet[String].create()
+    defer pending.destroy()
+    for tag in projection.tags { pending.insert(tag) }
+    let mut row = 0
+    while row < tags.row_count() {
+        let tag = tags.get_str(row, 0) orelse { return Err(StoreErr.Corrupt("invalid stored tag")) }
+        if tag.len != (try integer(tags, row, 1)) || !pending.contains(tag) {
+            return Err(StoreErr.Corrupt("block tag does not match its payload"))
+        }
+        row += 1
+    }
+    return Ok(void)
+}
