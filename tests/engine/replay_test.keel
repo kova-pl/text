@@ -2,7 +2,7 @@
 
 package tests.engine
 
-import history_test
+import fixtures
 
 import x.text.doc.{BlockKind, Document, NodeId, Selection}
 import x.text.engine.{

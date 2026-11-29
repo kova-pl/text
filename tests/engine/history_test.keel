@@ -2,43 +2,21 @@
 
 package tests.engine
 
-import core_test
+import fixtures
 
-import x.text.doc.{BlockDelta, BlockKind, Document, Mark, NodeId, Selection}
+import x.text.doc.{BlockKind, Document, Mark, NodeId, Selection}
 import x.text.engine.{
-    BlockList, EngineErr, EngineState, HistoryConfig, RulePolicy, TableEdit, Transaction, TxStep,
+    BlockList, EngineErr, EngineState, RulePolicy, TableEdit, Transaction, TxStep,
     UndoSource, apply, redo, replay, undo,
-}
-
-fn history_config(capacity: i64, window: u64) -> HistoryConfig {
-    return HistoryConfig { capacity: capacity, coalesce_window_ms: window }
 }
 
 fn insertion(id: NodeId, offset: i64, string: String, source: UndoSource, time: u64) -> Transaction {
     return Transaction.create([TxStep.ReplaceText(id, bytes(offset, offset), plain(string))], source, time)
 }
 
-// Take ownership of a temporary transaction while apply borrows it.
-fn apply_owned(state: EngineState, tx: Transaction) -> Result[EngineState, EngineErr] {
-    defer tx.destroy()
-    return apply(state, tx)
-}
-
 extern "c" fn keel_rt_audit_live_handles() -> i64
 
-fn assert_same_delta(left: BlockDelta, right: BlockDelta) -> void {
-    assert_eq(left.len(), right.len())
-    assert_msg(left.root_order_changed() == right.root_order_changed(), "same root order delta")
-    let mut index = 0
-    while let Some(change) = left.change(index) {
-        let other = some(right.change(index))
-        assert_msg(change.id.equals(other.id) && change.before == other.before && change.after == other.after,
-            "same block revision delta")
-        index += 1
-    }
-}
-
-test "apply equals preview and round-trips a mixed transaction with notation and table edits" {
+fn verify_mixed_transaction_history() {
     let id = NodeId.create(1)
     let table = NodeId.create(10)
     let grid = some(paragraph(10, "").with_kind(BlockKind.Table(1, 1)))
@@ -81,7 +59,7 @@ test "apply equals preview and round-trips a mixed transaction with notation and
     assert_eq(edited.undo_depth(), 1)
 }
 
-test "coalescing honors group, source identity, window and the last edit timestamp" {
+fn verify_coalescing() {
     let id = NodeId.create(1)
     let doc = some(Document.create([paragraph(1, "")]))
     let start = success(EngineState.create(doc, None, history_config(16, 10)))
@@ -116,7 +94,7 @@ test "coalescing honors group, source identity, window and the last edit timesta
     assert_msg(agent_redone.document().equals(agent_two.document()), "redo reapplies both groups in order")
 }
 
-test "history capacity evicts the oldest group and new edits open a branch" {
+fn verify_capacity_and_branching() {
     let id = NodeId.create(1)
     let doc = some(Document.create([paragraph(1, "")]))
     let start = success(EngineState.create(doc, None, history_config(2, 0)))
@@ -146,7 +124,7 @@ test "history capacity evicts the oldest group and new edits open a branch" {
     }
 }
 
-test "selection-only intents break groups and failures preserve the source state" {
+fn verify_selection_and_failed_intents() {
     let id = NodeId.create(1)
     let doc = some(Document.create([paragraph(1, "")]))
     let start = success(EngineState.create(doc, None, history_config(4, 20)))
@@ -183,7 +161,7 @@ test "selection-only intents break groups and failures preserve the source state
     }
 }
 
-test "selection-only applies release unretained inverse vectors" {
+fn verify_unretained_inverses() {
     let id = NodeId.create(1)
     let doc = some(Document.create([paragraph(1, "selection history")]))
     let start = success(EngineState.create(doc, None, history_config(4, 100)))
@@ -213,7 +191,7 @@ test "selection-only applies release unretained inverse vectors" {
     assert_eq(zero_state.undo_depth(), 0)
 }
 
-test "temporary transactions are released on success and failure" {
+fn verify_temporary_transactions() {
     let id = NodeId.create(1)
     let doc = some(Document.create([paragraph(1, "")]))
     let start = success(EngineState.create(doc, None, history_config(0, 0)))
@@ -235,7 +213,7 @@ test "temporary transactions are released on success and failure" {
     assert_msg(reconstructed.checkpoint().equals(moved.checkpoint()), "released temporary remains replayable")
 }
 
-test "transaction_destroy_preserves_intent_replay" {
+fn verify_destroyed_transaction_replay() {
     let id = NodeId.create(1)
     let doc = some(Document.create([paragraph(1, "")]))
     let start = success(EngineState.create(doc, None, history_config(0, 0)))
@@ -244,4 +222,22 @@ test "transaction_destroy_preserves_intent_replay" {
     tx.destroy()
     let reconstructed = success(replay(start, edited.intent_log()))
     assert_msg(reconstructed.document().equals(edited.document()), "destroyed caller does not free logged steps")
+}
+
+test "apply equals preview and round-trips a mixed transaction with notation and table edits" { verify_mixed_transaction_history() }
+test "coalescing honors group, source identity, window and the last edit timestamp" { verify_coalescing() }
+test "history capacity evicts the oldest group and new edits open a branch" { verify_capacity_and_branching() }
+test "selection-only intents break groups and failures preserve the source state" { verify_selection_and_failed_intents() }
+test "selection-only applies release unretained inverse vectors" { verify_unretained_inverses() }
+test "temporary transactions are released on success and failure" { verify_temporary_transactions() }
+test "transaction_destroy_preserves_intent_replay" { verify_destroyed_transaction_replay() }
+
+fn main() {
+    verify_mixed_transaction_history()
+    verify_coalescing()
+    verify_capacity_and_branching()
+    verify_selection_and_failed_intents()
+    verify_unretained_inverses()
+    verify_temporary_transactions()
+    verify_destroyed_transaction_replay()
 }

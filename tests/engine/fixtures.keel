@@ -1,0 +1,54 @@
+//! Shared helpers for the standalone engine suites.
+
+package tests.engine
+
+import x.text.doc.{Block, BlockDelta, BlockKind, InlineContent, NodeId, Selection, TextPosition}
+import x.text.engine.{EngineErr, EngineState, HistoryConfig, Transaction, apply}
+import x.text.rules.{TextRange}
+
+fn some[T](value: Option[T]) -> T {
+    if let Some(item) = value { return item }
+    assert_msg(false, "expected a value")
+    while true {}
+}
+
+fn success[T, E](value: Result[T, E]) -> T {
+    if let Ok(item) = value { return item }
+    assert_msg(false, "expected success")
+    while true {}
+}
+
+fn bytes(start: i64, end: i64) -> TextRange { return TextRange { start: start, end: end } }
+
+fn plain(text: String) -> InlineContent { return some(InlineContent.plain(text)) }
+
+fn paragraph(id: u64, text: String) -> Block {
+    return Block.leaf(NodeId.create(id), BlockKind.Paragraph, plain(text))
+}
+
+fn caret(id: NodeId, offset: i64) -> Selection {
+    let position = TextPosition.create(id, offset)
+    return Selection.Text(position, position)
+}
+
+fn history_config(capacity: i64, window: u64) -> HistoryConfig {
+    return HistoryConfig { capacity: capacity, coalesce_window_ms: window }
+}
+
+// Take ownership of a temporary transaction while apply borrows it.
+fn apply_owned(state: EngineState, tx: Transaction) -> Result[EngineState, EngineErr] {
+    defer tx.destroy()
+    return apply(state, tx)
+}
+
+fn assert_same_delta(left: BlockDelta, right: BlockDelta) -> void {
+    assert_eq(left.len(), right.len())
+    assert_msg(left.root_order_changed() == right.root_order_changed(), "same root order delta")
+    let mut index = 0
+    while let Some(change) = left.change(index) {
+        let other = some(right.change(index))
+        assert_msg(change.id.equals(other.id) && change.before == other.before && change.after == other.after,
+            "same block revision delta")
+        index += 1
+    }
+}

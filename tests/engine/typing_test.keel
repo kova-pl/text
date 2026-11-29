@@ -2,13 +2,15 @@
 
 package tests.engine
 
-import core_test
+import fixtures
 
 import x.text.doc.{BlockKind, Document, InlineContent, InlineSpan, Mark, MarkSet, NodeId}
-import x.text.engine.{EngineErr, RulePolicy, Transaction, TxStep, UndoSource, preview, preview_with_ghosts}
+import x.text.engine.{
+    EngineErr, RulePolicy, Transaction, TxStep, UndoSource, preview, preview_with_ghosts, preview_with_selection,
+}
 import x.text.rules.{AutoPair, GhostMode}
 
-test "Markdown shorthand applies a block kind and exposes toggleable notation" {
+fn verify_markdown_block_shorthand() {
     let id = NodeId.create(1)
     let doc = some(Document.create([paragraph(1, "##")]))
     let result = success(preview(doc, Transaction.create([
@@ -32,7 +34,7 @@ test "Markdown shorthand applies a block kind and exposes toggleable notation" {
     assert_eq(some(redone.ghosts.get(0)).notation.marker, "## ")
 }
 
-test "inline Markdown preserves existing marks and shifts ghost anchors through spacing" {
+fn verify_inline_markdown() {
     let id = NodeId.create(1)
     let block = paragraph(1, "").with_inline(InlineContent.create([
         some(InlineSpan.create("**中", MarkSet.empty())),
@@ -66,7 +68,7 @@ test "inline Markdown preserves existing marks and shifts ghost anchors through 
     assert_eq(some(joined.ghosts.get(1)).notation.offset, 5)
 }
 
-test "auto-pairs insert, skip and backspace through transaction steps" {
+fn verify_auto_pairs() {
     let id = NodeId.create(1)
     let original = some(Document.create([paragraph(1, "中")]))
     let policy = RulePolicy.standard()
@@ -94,7 +96,7 @@ test "auto-pairs insert, skip and backspace through transaction steps" {
     assert_msg(custom_result.selection == Some(caret(id, 5)), "custom pair byte range is used")
 }
 
-test "tag recognition refreshes the mark and preserves a mixed-script tag name" {
+fn verify_tag_recognition() {
     let id = NodeId.create(1)
     let doc = some(Document.create([paragraph(1, "中A #项目")]))
     let policy = RulePolicy.standard()
@@ -113,7 +115,7 @@ test "tag recognition refreshes the mark and preserves a mixed-script tag name" 
     assert_msg(some(content.span(2)).marks().is_empty(), "space does not inherit tag")
 }
 
-test "typing preserves literal blocks and backspace deletes a whole grapheme" {
+fn verify_literal_blocks_and_grapheme_deletion() {
     let id = NodeId.create(1)
     let doc = some(Document.create([paragraph(1, "")]))
     let policy = RulePolicy.standard()
@@ -135,7 +137,7 @@ test "typing preserves literal blocks and backspace deletes a whole grapheme" {
     assert_eq(disabled.ghosts.count(), 0)
 }
 
-test "auto-pair closer dispatches Markdown link conversion" {
+fn verify_markdown_link() {
     let id = NodeId.create(1)
     let doc = some(Document.create([paragraph(1, "[label]")]))
     let policy = RulePolicy.standard()
@@ -150,7 +152,7 @@ test "auto-pair closer dispatches Markdown link conversion" {
     assert_eq(some(result.ghosts.get(1)).notation.marker, "](url)")
 }
 
-test "invalid typing coordinates reject the transaction" {
+fn verify_invalid_typing_coordinates() {
     let id = NodeId.create(1)
     let doc = some(Document.create([paragraph(1, "中")]))
     let result = preview(doc, Transaction.create([
@@ -162,7 +164,7 @@ test "invalid typing coordinates reject the transaction" {
     }
 }
 
-test "CJK Latin spacing waits for a pending inline code span to close" {
+fn verify_pending_inline_code() {
     let id = NodeId.create(1)
     let doc = some(Document.create([paragraph(1, "")]))
     let policy = RulePolicy.standard()
@@ -188,7 +190,7 @@ test "CJK Latin spacing waits for a pending inline code span to close" {
     assert_eq(closed.ghosts.count(), 2)
 }
 
-test "CJK Latin spacing still applies outside a pending code opener" {
+fn verify_spacing_outside_pending_code() {
     let id = NodeId.create(1)
     let doc = some(Document.create([paragraph(1, "中A`")]))
     let result = success(preview(doc, Transaction.create([
@@ -197,7 +199,7 @@ test "CJK Latin spacing still applies outside a pending code opener" {
     assert_eq(some(result.document.block(id)).inline().text(), "中 A`!")
 }
 
-test "backspace rejects a caret inside a grapheme" {
+fn verify_backspace_inside_grapheme() {
     let id = NodeId.create(1)
     let doc = some(Document.create([paragraph(1, "éx")]))
     let policy = RulePolicy.standard()
@@ -218,7 +220,7 @@ test "backspace rejects a caret inside a grapheme" {
     }
 }
 
-test "Markdown ordered list start and task checked state survive conversion" {
+fn verify_markdown_list_payloads() {
     let id = NodeId.create(1)
     let doc = some(Document.create([paragraph(1, "7.")]))
     let policy = RulePolicy.standard()
@@ -249,4 +251,30 @@ test "Markdown ordered list start and task checked state survive conversion" {
         TxStep.TypeText(id, bytes(0, 0), "[ ] ", policy),
     ], UndoSource.Human, 1)))
     assert_eq(some(unchecked_source.document.block(id)).kind(), BlockKind.TaskList(false))
+}
+
+test "Markdown shorthand applies a block kind and exposes toggleable notation" { verify_markdown_block_shorthand() }
+test "inline Markdown preserves existing marks and shifts ghost anchors through spacing" { verify_inline_markdown() }
+test "auto-pairs insert, skip and backspace through transaction steps" { verify_auto_pairs() }
+test "tag recognition refreshes the mark and preserves a mixed-script tag name" { verify_tag_recognition() }
+test "typing preserves literal blocks and backspace deletes a whole grapheme" { verify_literal_blocks_and_grapheme_deletion() }
+test "auto-pair closer dispatches Markdown link conversion" { verify_markdown_link() }
+test "invalid typing coordinates reject the transaction" { verify_invalid_typing_coordinates() }
+test "CJK Latin spacing waits for a pending inline code span to close" { verify_pending_inline_code() }
+test "CJK Latin spacing still applies outside a pending code opener" { verify_spacing_outside_pending_code() }
+test "backspace rejects a caret inside a grapheme" { verify_backspace_inside_grapheme() }
+test "Markdown ordered list start and task checked state survive conversion" { verify_markdown_list_payloads() }
+
+fn main() {
+    verify_markdown_block_shorthand()
+    verify_inline_markdown()
+    verify_auto_pairs()
+    verify_tag_recognition()
+    verify_literal_blocks_and_grapheme_deletion()
+    verify_markdown_link()
+    verify_invalid_typing_coordinates()
+    verify_pending_inline_code()
+    verify_spacing_outside_pending_code()
+    verify_backspace_inside_grapheme()
+    verify_markdown_list_payloads()
 }

@@ -2,12 +2,12 @@
 
 package tests.engine
 
-import core_test
+import fixtures
 
 import x.text.doc.{BlockKind, Document, NodeId, Selection, TextPosition}
 import x.text.engine.{BlockList, EngineErr, TableEdit, Transaction, TxStep, UndoSource, preview, preview_with_selection}
 
-test "split, join, indent and outdent retain block IDs and marked text" {
+fn verify_block_structure_edits() {
     let parent = NodeId.create(1)
     let left = NodeId.create(2)
     let right = NodeId.create(3)
@@ -49,7 +49,7 @@ test "split, join, indent and outdent retain block IDs and marked text" {
     assert_msg(redone.document.equals(result.document), "inverting the inverse repeats structure")
 }
 
-test "table row and column edits preserve stable row-major cells and grid direction" {
+fn verify_table_row_and_column_edits() {
     let id = NodeId.create(9)
     let table = some(paragraph(9, "").with_kind(BlockKind.Table(2, 2))).with_children([
         paragraph(1, "a"), paragraph(2, "b"), paragraph(3, "c"), paragraph(4, "d"),
@@ -81,7 +81,7 @@ test "table row and column edits preserve stable row-major cells and grid direct
     assert_msg(redone.document.equals(result.document), "table round-trip retains dimensions and cells")
 }
 
-test "table materialization and empty axes retain exact prior states" {
+fn verify_table_materialization() {
     let id = NodeId.create(9)
     let cell = NodeId.create(2)
     let doc = some(Document.create([some(paragraph(9, "").with_kind(BlockKind.Table(1, 1)))]))
@@ -101,7 +101,7 @@ test "table materialization and empty axes retain exact prior states" {
     assert_msg(restored.document.equals(doc), "metadata-only table round-trips")
 }
 
-test "duplicate cell IDs and direct cell reparenting are rejected" {
+fn verify_invalid_cell_edits() {
     let id = NodeId.create(9)
     let table = some(paragraph(9, "").with_kind(BlockKind.Table(1, 1))).with_children([paragraph(1, "a")])
     let doc = some(Document.create([table, paragraph(2, "b")]))
@@ -120,7 +120,7 @@ test "duplicate cell IDs and direct cell reparenting are rejected" {
     assert_eq(some(doc.block(id)).child_count(), 1)
 }
 
-test "SetBlockKind rejects mismatched populated table dimensions" {
+fn verify_populated_table_dimensions() {
     let id = NodeId.create(9)
     let table = some(paragraph(9, "").with_kind(BlockKind.Table(1, 2))).with_children([
         paragraph(1, "a"), paragraph(2, "b"),
@@ -158,7 +158,7 @@ test "SetBlockKind rejects mismatched populated table dimensions" {
     assert_eq(some(some(resized.document.block(id)).child(3)).inline().text(), "ok")
 }
 
-test "set_block_kind_rejects_invalid_table_dimensions" {
+fn verify_invalid_table_dimensions() {
     let id = NodeId.create(9)
     let table = some(paragraph(9, "").with_kind(BlockKind.Table(1, 1))).with_children([
         paragraph(1, "a"),
@@ -179,4 +179,20 @@ test "set_block_kind_rejects_invalid_table_dimensions" {
         Err(EngineErr.InvalidStructure(block)) => assert_msg(block.equals(id), "reject overflowing dimensions"),
         _ => { assert_msg(false, "overflowing table dimensions must be rejected") },
     }
+}
+
+test "split, join, indent and outdent retain block IDs and marked text" { verify_block_structure_edits() }
+test "table row and column edits preserve stable row-major cells and grid direction" { verify_table_row_and_column_edits() }
+test "table materialization and empty axes retain exact prior states" { verify_table_materialization() }
+test "duplicate cell IDs and direct cell reparenting are rejected" { verify_invalid_cell_edits() }
+test "SetBlockKind rejects mismatched populated table dimensions" { verify_populated_table_dimensions() }
+test "set_block_kind_rejects_invalid_table_dimensions" { verify_invalid_table_dimensions() }
+
+fn main() {
+    verify_block_structure_edits()
+    verify_table_row_and_column_edits()
+    verify_table_materialization()
+    verify_invalid_cell_edits()
+    verify_populated_table_dimensions()
+    verify_invalid_table_dimensions()
 }

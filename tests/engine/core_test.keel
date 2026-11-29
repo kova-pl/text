@@ -2,38 +2,14 @@
 
 package tests.engine
 
+import fixtures
+
 import x.text.doc.{
-    Block, BlockKind, Document, InlineContent, InlineSpan, Mark, MarkSet, NodeId, Selection, TextPosition,
+    Document, InlineContent, InlineSpan, Mark, MarkSet, NodeId, Selection, TextPosition,
 }
 import x.text.engine.{EngineErr, Step, Transaction, TxStep, UndoSource, preview, preview_with_selection}
-import x.text.rules.{TextRange}
 
-fn some[T](value: Option[T]) -> T {
-    if let Some(item) = value { return item }
-    assert_msg(false, "expected a value")
-    while true {}
-}
-
-fn success[T, E](value: Result[T, E]) -> T {
-    if let Ok(item) = value { return item }
-    assert_msg(false, "expected success")
-    while true {}
-}
-
-fn bytes(start: i64, end: i64) -> TextRange { return TextRange { start: start, end: end } }
-
-fn plain(text: String) -> InlineContent { return some(InlineContent.plain(text)) }
-
-fn paragraph(id: u64, text: String) -> Block {
-    return Block.leaf(NodeId.create(id), BlockKind.Paragraph, plain(text))
-}
-
-fn caret(id: NodeId, offset: i64) -> Selection {
-    let position = TextPosition.create(id, offset)
-    return Selection.Text(position, position)
-}
-
-test "preview transforms marked UTF-8 text and inverts each step in reverse order" {
+fn verify_marked_text_preview() {
     let id = NodeId.create(1)
     let inline = InlineContent.create([
         some(InlineSpan.create("a", MarkSet.single(Mark.Bold))),
@@ -69,7 +45,7 @@ test "preview transforms marked UTF-8 text and inverts each step in reverse orde
     assert_eq(some(doc.block(id)).inline().text(), "a🌊b")
 }
 
-test "a single step inverse restores selection after a UTF-8 replacement" {
+fn verify_utf8_step_inverse() {
     let id = NodeId.create(1)
     let doc = some(Document.create([paragraph(1, "甲乙丙")]))
     let selection = Some(Selection.Text(TextPosition.create(id, 9), TextPosition.create(id, 3)))
@@ -84,7 +60,7 @@ test "a single step inverse restores selection after a UTF-8 replacement" {
     assert_msg(restored.selection == selection, "single-step inverse restores selection")
 }
 
-test "invalid late steps reject the entire preview" {
+fn verify_invalid_late_step() {
     let id = NodeId.create(1)
     let doc = some(Document.create([paragraph(1, "a")]))
     let tx = Transaction.create([
@@ -96,4 +72,14 @@ test "invalid late steps reject the entire preview" {
         _ => { assert_msg(false, "expected invalid scalar boundary") },
     }
     assert_eq(some(doc.block(id)).inline().text(), "a")
+}
+
+test "preview transforms marked UTF-8 text and inverts each step in reverse order" { verify_marked_text_preview() }
+test "a single step inverse restores selection after a UTF-8 replacement" { verify_utf8_step_inverse() }
+test "invalid late steps reject the entire preview" { verify_invalid_late_step() }
+
+fn main() {
+    verify_marked_text_preview()
+    verify_utf8_step_inverse()
+    verify_invalid_late_step()
 }
