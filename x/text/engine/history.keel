@@ -317,7 +317,9 @@ fn digest_transaction(hash: u64, tx: Transaction) -> u64 {
 }
 
 fn digest_steps(hash: u64, steps: HistorySteps) -> u64 {
-    let mut next = hash
+    // Include the chain length explicitly so each persistent history group
+    // has a length-delimited digest before its transaction payloads.
+    let mut next = mix_digest(hash, steps.count as u64)
     let mut cursor = steps
     while let Some(step) = cursor.head() {
         next = digest_transaction(next, step.tx)
