@@ -1,6 +1,7 @@
 //! Generated from the Unicode 17.0.0 Character Database.
 //! https://www.unicode.org/Public/17.0.0/ucd/
 //! See UNICODE-LICENSE.txt.
+//! SPDX-License-Identifier: Unicode-3.0
 
 package x.text.rules
 

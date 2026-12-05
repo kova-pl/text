@@ -1,31 +1,16 @@
-# `keel-text`
+# kovar-lang/text
 
-Local-first structured prose editor and multi-pane native writing workspace written in Pure [Keel](https://github.com/jihuayu/keel), built on [`keel-ui`](https://github.com/jihuayu/keel-ui) and [`keel-data`](https://github.com/jihuayu/keel-data).
+> **Experimental:** Kovar and its ecosystem packages are under active early development. APIs, syntax, tooling, and binary formats may change without notice and are not yet recommended for production use.
 
-## Architectural Boundary
+Pure-Kovar text processing, structured document, and editing primitives. This repository provides persistent document models, deterministic editing transactions, Unicode segmentation and typography rules, math and syntax formatting, and local storage and export packages.
 
-`keel-text` separates **custom-painted prose surface rendering** from **native-first workspace chrome**:
+## License
 
-- **Custom-Painted Prose Surface (`x.text.page`)**: Renders multi-span paragraphs, inline & display math, syntax-highlighted code blocks, pipe tables, captioned figures, breathing baseline-locked carets, and gliding multi-line selections onto a single `keel-ui` `Canvas` (`CanvasTape` + `ShapedParagraph` + headless `TextInputClient` IME bridge) with zero per-paragraph native widget bloat.
-- **Native-First Workspace Shell (`x.text.workspace`, `x.text.store`)**: Composes card overviews, multi-column split panes, staging trays, quick switchers, command palettes, live-preview settings, `AgentBridge` human-AI co-editing (`undo_source(.Agent)`), and SQLite FTS5 local notebooks directly from standard `keel-ui` (`x.ui`) and `keel-data` (`x.sqlite`) packages.
+Unless explicitly stated otherwise, original code in this repository is dual-licensed under either of:
 
-## Packages
+- [Apache License, Version 2.0](./LICENSE-APACHE)
+- [MIT License](./LICENSE-MIT)
 
-| Package | Description |
-| :--- | :--- |
-| `x.text.doc` | Immutable persistent block & inline AST, interned `MarkSet`s, and text/node/cell-grid `Selection` models |
-| `x.text.engine` | Deterministic clock-free transaction engine (`apply` / `preview`), reversible edit primitives, and `SeekableClock`-verifiable intent logs |
-| `x.text.rules` | Modular zero-cross-import editing policies: live Markdown shorthands, toggleable notation ghosts, auto-pairs, UAX #29 CJK/Latin typography, and inline `#tag`s |
-| `x.text.math` | Pure-Keel TeX & Typst-style math parser and OpenType `MATH` table box layout lowered to `CanvasTape` paths |
-| `x.text.syntax` | Incremental lexer and highlight-group tokenizer for fenced code blocks |
-| `x.text.export` | Clean Markdown (with YAML frontmatter), HTML, cell-range TSV, and vector PDF export/import pipelines |
-| `x.text.page` | Viewport-windowed block sketching, spring-driven block/table/caret choreography, and `CanvasTape` + `TextInputClient` + virtual accessibility binding |
-| `x.text.store` | Local-first `x.sqlite` notebook storage with `O(Δ)` block persistence, automatic verified backups, and FTS5 + structured query DSL |
-| `x.text.workspace` | Card overview, multi-column split workspace, staging tray, quick switcher, command palette, customizable keymaps, and `AgentBridge` integration |
+at your option (`Apache-2.0 OR MIT`). See [LICENSE](./LICENSE) for details.
 
-## Repository Layout
-
-- `x/text/` — Core headless editor engine, formatting rules, math/syntax layout, page surface renderer, and workspace packages
-- `cmd/keel_text/` — Desktop and Web application entry point
-- `tests/` — Deterministic transaction replay, typography rule, layout sketching, and UI conformance suites
-- `scripts/test.sh` — Standalone verification script
+Third-party components and data files retain their original licenses; see [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md).
