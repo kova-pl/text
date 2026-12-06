@@ -1,8 +1,8 @@
-# kovar-lang/text
+# kova-pl/text
 
-> **Experimental:** Kovar and its ecosystem packages are under active early development. APIs, syntax, tooling, and binary formats may change without notice and are not yet recommended for production use.
+> **Experimental:** Kova and its ecosystem packages are under active early development. APIs, syntax, tooling, and binary formats may change without notice and are not yet recommended for production use.
 
-Pure-Kovar text processing, structured document, and editing primitives. This repository provides persistent document models, deterministic editing transactions, Unicode segmentation and typography rules, math and syntax formatting, and local storage and export packages.
+Pure-Kova text processing, structured document, and editing primitives. This repository provides persistent document models, deterministic editing transactions, Unicode segmentation and typography rules, math and syntax formatting, and local storage and export packages.
 
 ## License
 
