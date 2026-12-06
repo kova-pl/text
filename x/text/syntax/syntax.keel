@@ -279,7 +279,7 @@ pub fn language_for(info: String) -> Language {
     let start = text.skip_space(0)
     let mut end = start
     while end < text.size && !is_space(text.at(end)) { end += 1 }
-    if text.word_in(start, end, "keel kovar", true) { return Language.Keel }
+    if text.word_in(start, end, "keel kova", true) { return Language.Keel }
     if text.word_in(start, end, "rust rs", true) { return Language.Rust }
     if text.word_in(
         start,

@@ -387,7 +387,7 @@ fn test_python_and_sql() {
 }
 
 fn test_other_grammars() {
-    assert_msg(language_for("  KoVaR linenos") == Language.Keel, "Kovar alias")
+    assert_msg(language_for("  KoVa linenos") == Language.Keel, "Kova alias")
     assert_msg(language_for("RS") == Language.Rust, "Rust alias")
     assert_msg(language_for("javascript") == Language.TypeScript, "JavaScript alias")
     assert_msg(language_for("py") == Language.Python, "Python alias")
