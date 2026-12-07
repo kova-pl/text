@@ -732,6 +732,12 @@ int main(void)
 
     def test_core_keel_tables_regenerate_byte_identically(self) -> None:
         core_root_text = os.environ.get("KOVA_CORE_ROOT")
+        require_match = os.environ.get("KOVA_CORE_REQUIRE_MATCH") == "1"
+        if require_match and not core_root_text:
+            self.fail(
+                "KOVA_CORE_REQUIRE_MATCH=1 requires KOVA_CORE_ROOT to name "
+                "a core checkout"
+            )
         if not core_root_text:
             self.skipTest("set KOVA_CORE_ROOT to compare a core checkout")
         core_root = Path(core_root_text).resolve()
@@ -809,6 +815,20 @@ int main(void)
             if os.environ.get("KOVA_CORE_REQUIRE_MATCH") == "1":
                 self.fail(message)
             self.skipTest(message + "\nregenerate them in R11 before requiring equality")
+
+    def test_core_require_match_rejects_empty_core_root(self) -> None:
+        with mock.patch.dict(
+            os.environ,
+            {
+                "KOVA_CORE_REQUIRE_MATCH": "1",
+                "KOVA_CORE_ROOT": "",
+            },
+        ):
+            with self.assertRaisesRegex(
+                AssertionError,
+                "KOVA_CORE_REQUIRE_MATCH=1 requires KOVA_CORE_ROOT",
+            ):
+                self.test_core_keel_tables_regenerate_byte_identically()
 
 
 if __name__ == "__main__":
