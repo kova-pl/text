@@ -9,8 +9,9 @@ runtime.
 
 ## Pinned Inputs
 
-`UNICODE16_INPUT_MANIFEST.json` pins the Unicode 16.0.0 archive and every
-vendored input by SHA-256. The payload under `data/16.0.0/` covers:
+`UNICODE16_INPUT_MANIFEST.json` pins the source repository commit, Unicode
+16.0.0 archive, license, and every vendored input's byte size and SHA-256.
+The payload under `data/16.0.0/` covers:
 
 - general categories, canonical combining classes, and canonical
   decompositions from `UnicodeData.txt`;
@@ -65,6 +66,18 @@ Only `unicode16_tables.h` and `unicode16_tables.json` are table artifacts; the
 manifest itself is excluded to avoid a self-reference. The input-set digest
 uses the same recipe over the pinned relative UCD paths. Both recipes are
 recorded in the generated manifest.
+
+## Offline Verification
+
+The acceptance suite reads only this repository and performs no network
+access:
+
+```bash
+bash tests/unicode16/run_tests.sh
+```
+
+It regenerates the golden artifacts byte-for-byte and rejects a one-byte
+tamper in a temporary copy of the UCD inputs.
 
 ## Lookup Semantics
 

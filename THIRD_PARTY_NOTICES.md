@@ -2,7 +2,24 @@
 
 ## Unicode Character Database
 
-The following data files are generated from the Unicode 17.0.0 Character Database and are distributed under the [Unicode License V3](./x/text/rules/UNICODE-LICENSE.txt) (`Unicode-3.0`):
+The following data and generated artifacts are distributed under the
+[Unicode License V3](./x/text/rules/UNICODE-LICENSE.txt) (`Unicode-3.0`).
+
+### Unicode 16.0.0 pipeline
+
+The offline pipeline and its pinned inputs are covered by the license:
+
+- [`tools/unicode16/UNICODE16_INPUT_MANIFEST.json`](./tools/unicode16/UNICODE16_INPUT_MANIFEST.json)
+- [`tools/unicode16/data/16.0.0/`](./tools/unicode16/data/16.0.0/)
+- [`tests/unicode16/golden/`](./tests/unicode16/golden/)
+
+The input manifest records the source commit, Unicode version, and each raw
+UCD file's byte size and SHA-256 digest.
+
+### Unicode 17.0.0 rules
+
+The following runtime data files are generated from the Unicode 17.0.0
+Character Database:
 
 - [`x/text/rules/grapheme_data.keel`](./x/text/rules/grapheme_data.keel)
 - [`x/text/rules/spacing_data.keel`](./x/text/rules/spacing_data.keel)
