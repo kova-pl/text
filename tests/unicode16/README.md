@@ -1,4 +1,4 @@
-# DWU `w1-002` Acceptance Tests
+# Unicode 16.0.0 Acceptance Tests
 
 These tests cover Kova's pinned Unicode 16.0.0 generator and generated lookup
 tables. Run them from any working directory:

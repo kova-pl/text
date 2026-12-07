@@ -64,7 +64,7 @@ class Unicode16Acceptance(unittest.TestCase):
         cls.fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
         cls.golden_manifest = json.loads(GOLDEN_MANIFEST.read_text(encoding="utf-8"))
         cls.temporary = tempfile.TemporaryDirectory(
-            prefix="kova-unicode16-dwu002-"
+            prefix="kova-unicode16-tests-"
         )
         cls.addClassCleanup(cls.temporary.cleanup)
         cls.temp = Path(cls.temporary.name)
