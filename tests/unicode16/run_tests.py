@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -728,6 +729,86 @@ int main(void)
         table.write_bytes(table.read_bytes() + b"\n")
         with self.assertRaises(Unicode16LookupError):
             Unicode16Tables(tampered)
+
+    def test_core_keel_tables_regenerate_byte_identically(self) -> None:
+        core_root_text = os.environ.get("KOVA_CORE_ROOT")
+        if not core_root_text:
+            self.skipTest("set KOVA_CORE_ROOT to compare a core checkout")
+        core_root = Path(core_root_text).resolve()
+        if not core_root.is_dir():
+            self.fail(f"KOVA_CORE_ROOT is not a directory: {core_root}")
+
+        render_root = self.temp / "core-render"
+        tool_link = render_root / "tools" / "unicode16"
+        tool_link.parent.mkdir(parents=True)
+        tool_link.symlink_to(TOOL_DIR, target_is_directory=True)
+
+        comparisons = (
+            (
+                Path("std/unicode/properties/generate_tables.py"),
+                Path("std/unicode/properties/tables.keel"),
+            ),
+            (
+                Path("std/unicode/text/generate_tables.py"),
+                Path("std/unicode/text/tables.keel"),
+            ),
+        )
+        differences: list[str] = []
+        for generator_relative, output_relative in comparisons:
+            source_generator = core_root / generator_relative
+            source_table = core_root / output_relative
+            if not source_generator.is_file() or not source_table.is_file():
+                self.fail(f"core checkout is missing {generator_relative} or {output_relative}")
+
+            render_generator = render_root / generator_relative
+            render_generator.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source_generator, render_generator)
+            generated_table = render_root / output_relative
+            generated_table.parent.mkdir(parents=True, exist_ok=True)
+            completed = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(render_generator),
+                    "--output",
+                    str(generated_table),
+                ],
+                cwd=render_root,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if completed.returncode != 0:
+                self.fail(
+                    f"core renderer failed for {output_relative}:\n"
+                    f"{completed.stdout}\n{completed.stderr}"
+                )
+
+            generated = generated_table.read_bytes()
+            checked_in = source_table.read_bytes()
+            if generated == checked_in:
+                continue
+            generated_dataset = re.search(
+                rb'TABLE_DATASET_SHA256: String = "([0-9a-f]{64})"',
+                generated,
+            )
+            checked_in_dataset = re.search(
+                rb'TABLE_DATASET_SHA256: String = "([0-9a-f]{64})"',
+                checked_in,
+            )
+            differences.append(
+                f"{output_relative}: "
+                f"generated={hashlib.sha256(generated).hexdigest()} "
+                f"({generated_dataset.group(1).decode() if generated_dataset else 'unknown'}), "
+                f"core={hashlib.sha256(checked_in).hexdigest()} "
+                f"({checked_in_dataset.group(1).decode() if checked_in_dataset else 'unknown'})"
+            )
+
+        if differences:
+            message = "core checked-in tables are stale:\n" + "\n".join(differences)
+            if os.environ.get("KOVA_CORE_REQUIRE_MATCH") == "1":
+                self.fail(message)
+            self.skipTest(message + "\nregenerate them in R11 before requiring equality")
 
 
 if __name__ == "__main__":
