@@ -18,7 +18,7 @@ from unittest import mock
 sys.dont_write_bytecode = True
 
 TEST_DIR = Path(__file__).resolve().parent
-REPO_ROOT = TEST_DIR.parents[2]
+REPO_ROOT = TEST_DIR.parents[1]
 TOOL_DIR = REPO_ROOT / "tools" / "unicode16"
 GENERATOR = TOOL_DIR / "generate.py"
 INPUT_MANIFEST = TOOL_DIR / "UNICODE16_INPUT_MANIFEST.json"
@@ -32,6 +32,7 @@ OUTPUT_NAMES = {
     "unicode16_manifest.json",
 }
 GOLDEN_NAMES = {"unicode16_tables.json", "unicode16_manifest.json"}
+SOURCE_COMMIT = "281da163028bd9f989a53b0c2fe876668db90821"
 
 if str(TOOL_DIR) not in sys.path:
     sys.path.insert(0, str(TOOL_DIR))
@@ -130,8 +131,14 @@ class Unicode16Acceptance(unittest.TestCase):
 
     def test_pinned_manifest_hashes(self) -> None:
         document = json.loads(INPUT_MANIFEST.read_text(encoding="utf-8"))
-        self.assertEqual(document["unicode_version"], "16.0.0")
         self.assertEqual(document["schema_version"], 1)
+        self.assertEqual(
+            document["source_repository"],
+            "https://github.com/kova-pl/kova.git",
+        )
+        self.assertEqual(document["source_commit"], SOURCE_COMMIT)
+        self.assertEqual(document["unicode_version"], "16.0.0")
+        self.assertEqual(document["license"], "Unicode-3.0")
         self.assertEqual(len(document["archive"]["sha256"]), 64)
         self.assertEqual(len(document["sources"]), 17)
 
@@ -154,10 +161,18 @@ class Unicode16Acceptance(unittest.TestCase):
         }
         sources = {source["path"]: source for source in document["sources"]}
         self.assertTrue(required.issubset(sources))
+        data_files = {
+            path.relative_to(DATA_ROOT).as_posix()
+            for path in DATA_ROOT.rglob("*")
+            if path.is_file() and path.name != ".gitattributes"
+        }
+        self.assertEqual(set(sources), data_files)
         entries: list[tuple[str, str]] = []
         for relative, source in sources.items():
             path = DATA_ROOT / relative
-            actual = hashlib.sha256(path.read_bytes()).hexdigest()
+            payload = path.read_bytes()
+            self.assertEqual(len(payload), source["bytes"], relative)
+            actual = hashlib.sha256(payload).hexdigest()
             self.assertEqual(actual, source["sha256"], relative)
             entries.append((relative, actual))
         self.assertEqual(
@@ -198,6 +213,42 @@ class Unicode16Acceptance(unittest.TestCase):
         )
         self.assertNotEqual(completed.returncode, 0)
         self.assertIn("Scripts.txt", completed.stderr)
+        self.assertFalse(output_dir.exists())
+
+    def test_generator_rejects_tampered_ucd_input(self) -> None:
+        tampered_data = self.temp / "tampered-data"
+        shutil.copytree(DATA_ROOT, tampered_data)
+        tampered_input = tampered_data / "Scripts.txt"
+        payload = bytearray(tampered_input.read_bytes())
+        payload[len(payload) // 2] ^= 0x01
+        tampered_input.write_bytes(payload)
+
+        with self.assertRaisesRegex(ManifestError, "SHA-256 mismatch for Scripts.txt"):
+            load_input_manifest(
+                INPUT_MANIFEST,
+                data_root_override=tampered_data,
+            )
+
+        output_dir = self.temp / "tampered-output"
+        completed = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                str(GENERATOR),
+                "--input-manifest",
+                str(INPUT_MANIFEST),
+                "--data-root",
+                str(tampered_data),
+                "--output-dir",
+                str(output_dir),
+            ],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("SHA-256 mismatch for Scripts.txt", completed.stderr)
         self.assertFalse(output_dir.exists())
 
     def test_repeated_and_shuffled_generation_is_byte_identical(self) -> None:
@@ -243,7 +294,7 @@ class Unicode16Acceptance(unittest.TestCase):
             for source in manifest["sources"]
         ]
         golden_paths = [
-            (Path("tests/dwu/002/golden") / name).as_posix()
+            (Path("tests/unicode16/golden") / name).as_posix()
             for name in sorted(GOLDEN_NAMES)
         ]
         completed = subprocess.run(

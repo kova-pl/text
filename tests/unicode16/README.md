@@ -4,13 +4,15 @@ These tests cover Kova's pinned Unicode 16.0.0 generator and generated lookup
 tables. Run them from any working directory:
 
 ```bash
-bash tests/dwu/002/run_tests.sh
+bash tests/unicode16/run_tests.sh
 ```
 
 The suite verifies:
 
 - every vendored UCD input against its SHA-256 pin;
+- the pinned source commit, Unicode version, license, and byte sizes;
 - rejection of an input manifest that omits a source consumed by the builder;
+- rejection of a one-byte-tampered UCD input through a temporary data mirror;
 - byte-identical output across repeated runs, reversed input-manifest order,
   different process hash seeds, and an in-place rerun of read-only outputs;
 - the exact stable dataset SHA-256 and its documented hash recipe;
@@ -44,5 +46,5 @@ the pinned data or deterministic emitter is intentionally changed:
 ```bash
 temporary=$(mktemp -d)
 python3 tools/unicode16/generate.py --output-dir "$temporary"
-cp "$temporary/unicode16_tables.json" "$temporary/unicode16_manifest.json" tests/dwu/002/golden/
+cp "$temporary/unicode16_tables.json" "$temporary/unicode16_manifest.json" tests/unicode16/golden/
 ```

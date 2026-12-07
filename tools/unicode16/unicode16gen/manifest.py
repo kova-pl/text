@@ -38,6 +38,7 @@ class ManifestError(RuntimeError):
 class InputPin:
     path: str
     url: str
+    size_bytes: int
     sha256: str
 
 
@@ -117,9 +118,18 @@ def load_input_manifest(
             raise ManifestError(f"sources[{index}] must be an object")
         path = _safe_relative_path(raw.get("path"), f"sources[{index}].path")
         url = raw.get("url")
+        size_bytes = raw.get("bytes")
         digest = raw.get("sha256")
         if not isinstance(url, str) or not url:
             raise ManifestError(f"sources[{index}].url must be a non-empty string")
+        if (
+            not isinstance(size_bytes, int)
+            or isinstance(size_bytes, bool)
+            or size_bytes < 0
+        ):
+            raise ManifestError(
+                f"sources[{index}].bytes must be a non-negative integer"
+            )
         if (
             not isinstance(digest, str)
             or len(digest) != 64
@@ -129,7 +139,14 @@ def load_input_manifest(
         if path in seen:
             raise ManifestError(f"duplicate pinned input path: {path}")
         seen.add(path)
-        pins.append(InputPin(path=path, url=url, sha256=digest))
+        pins.append(
+            InputPin(
+                path=path,
+                url=url,
+                size_bytes=size_bytes,
+                sha256=digest,
+            )
+        )
 
     missing = sorted(REQUIRED_BUILD_INPUT_PATHS - seen)
     if missing:
@@ -142,9 +159,15 @@ def load_input_manifest(
         for pin in pins:
             source = data_root / pin.path
             try:
-                actual = hashlib.sha256(source.read_bytes()).hexdigest()
+                payload = source.read_bytes()
             except OSError as error:
                 raise ManifestError(f"cannot read pinned input {source}: {error}") from error
+            if len(payload) != pin.size_bytes:
+                raise ManifestError(
+                    f"size mismatch for {pin.path}: "
+                    f"expected {pin.size_bytes}, got {len(payload)}"
+                )
+            actual = hashlib.sha256(payload).hexdigest()
             if actual != pin.sha256:
                 raise ManifestError(
                     f"SHA-256 mismatch for {pin.path}: expected {pin.sha256}, got {actual}"
