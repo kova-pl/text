@@ -39,7 +39,7 @@ if str(TOOL_DIR) not in sys.path:
     sys.path.insert(0, str(TOOL_DIR))
 
 from lookup import Unicode16LookupError, Unicode16Tables  # noqa: E402
-from unicode16gen import ManifestError, load_input_manifest  # noqa: E402
+from unicode16gen import ManifestError, build_tables, load_input_manifest  # noqa: E402
 from unicode16gen.emit import _write_read_only  # noqa: E402
 
 
@@ -251,6 +251,41 @@ class Unicode16Acceptance(unittest.TestCase):
         self.assertNotEqual(completed.returncode, 0)
         self.assertIn("SHA-256 mismatch for Scripts.txt", completed.stderr)
         self.assertFalse(output_dir.exists())
+
+    def test_builder_parses_verified_bytes_without_reopening_ucd(self) -> None:
+        pinned = load_input_manifest(INPUT_MANIFEST)
+        self.assertEqual(
+            set(pinned.source_bytes),
+            {pin.path for pin in pinned.sources},
+        )
+        original_read_bytes = Path.read_bytes
+        original_read_text = Path.read_text
+
+        def reject_ucd_read_bytes(path: Path) -> bytes:
+            if path.resolve().is_relative_to(DATA_ROOT.resolve()):
+                raise AssertionError(f"builder reopened verified input: {path}")
+            return original_read_bytes(path)
+
+        def reject_ucd_read_text(
+            path: Path, *args: object, **kwargs: object
+        ) -> str:
+            if path.resolve().is_relative_to(DATA_ROOT.resolve()):
+                raise AssertionError(f"builder reopened verified input: {path}")
+            return original_read_text(path, *args, **kwargs)
+
+        with (
+            mock.patch.object(Path, "read_bytes", reject_ucd_read_bytes),
+            mock.patch.object(Path, "read_text", reject_ucd_read_text),
+        ):
+            result = build_tables(pinned)
+
+        self.assertEqual(result.counts(), self.golden_manifest["counts"])
+
+    def test_builder_falls_back_to_disk_without_verification(self) -> None:
+        pinned = load_input_manifest(INPUT_MANIFEST, verify_hashes=False)
+        self.assertEqual(dict(pinned.source_bytes), {})
+        result = build_tables(pinned)
+        self.assertEqual(result.counts(), self.golden_manifest["counts"])
 
     def test_repeated_and_shuffled_generation_is_byte_identical(self) -> None:
         primary = self.generated["primary"][1]

@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 import json
 from pathlib import Path
-from typing import Any
+from types import MappingProxyType
+from typing import Any, Mapping
 
 
 UNICODE_VERSION = "16.0.0"
@@ -51,6 +52,7 @@ class InputManifest:
     archive_url: str | None
     archive_sha256: str | None
     input_set_sha256: str
+    source_bytes: Mapping[str, bytes] = field(default_factory=dict)
 
 
 def digest_lines(entries: list[tuple[str, str]]) -> str:
@@ -155,6 +157,7 @@ def load_input_manifest(
         )
 
     pins.sort(key=lambda pin: pin.path)
+    verified_bytes: dict[str, bytes] = {}
     if verify_hashes:
         for pin in pins:
             source = data_root / pin.path
@@ -172,6 +175,7 @@ def load_input_manifest(
                 raise ManifestError(
                     f"SHA-256 mismatch for {pin.path}: expected {pin.sha256}, got {actual}"
                 )
+            verified_bytes[pin.path] = payload
 
     archive = document.get("archive")
     if archive is not None and not isinstance(archive, dict):
@@ -197,4 +201,5 @@ def load_input_manifest(
         archive_url=archive_url,
         archive_sha256=archive_sha256,
         input_set_sha256=input_set_sha256,
+        source_bytes=MappingProxyType(verified_bytes),
     )

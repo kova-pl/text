@@ -6,7 +6,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from bisect import bisect_right
 from pathlib import Path
-from typing import Iterable, Iterator, Sequence
+from typing import Iterable, Iterator, Mapping, Sequence
 
 from .manifest import InputManifest, REQUIRED_BUILD_INPUT_PATHS
 
@@ -69,11 +69,34 @@ def _parse_range(field: str, context: str) -> tuple[int, int]:
     return first, last
 
 
-def _fields(path: Path) -> Iterator[tuple[int, list[str]]]:
+def _read_source_text(
+    data_root: Path,
+    source_bytes: Mapping[str, bytes],
+    relative: str,
+) -> str:
+    payload = source_bytes.get(relative)
+    if payload is not None:
+        try:
+            return payload.decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise Unicode16BuildError(
+                f"cannot decode verified input {relative} as UTF-8: {error}"
+            ) from error
+    if source_bytes:
+        raise Unicode16BuildError(f"verified input bytes are missing {relative}")
+    path = data_root / relative
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
+        return path.read_text(encoding="utf-8")
     except OSError as error:
         raise Unicode16BuildError(f"cannot read {path}: {error}") from error
+
+
+def _fields(
+    data_root: Path,
+    source_bytes: Mapping[str, bytes],
+    relative: str,
+) -> Iterator[tuple[int, list[str]]]:
+    lines = _read_source_text(data_root, source_bytes, relative).splitlines()
     for line_number, line in enumerate(lines, 1):
         payload = line.split("#", 1)[0].strip()
         if payload:
@@ -237,15 +260,22 @@ class BuildResult:
         }
 
 
-def _load_aliases(data_root: Path) -> AliasCatalog:
+def _load_aliases(
+    data_root: Path,
+    source_bytes: Mapping[str, bytes],
+) -> AliasCatalog:
     aliases = AliasCatalog.empty()
-    for line_number, fields in _fields(data_root / "PropertyAliases.txt"):
+    for line_number, fields in _fields(
+        data_root, source_bytes, "PropertyAliases.txt"
+    ):
         if len(fields) < 2:
             raise Unicode16BuildError(f"PropertyAliases.txt:{line_number}: expected 2+ fields")
         canonical = fields[1]
         aliases.add_property(canonical, *fields)
 
-    for line_number, fields in _fields(data_root / "PropertyValueAliases.txt"):
+    for line_number, fields in _fields(
+        data_root, source_bytes, "PropertyValueAliases.txt"
+    ):
         if len(fields) < 2:
             raise Unicode16BuildError(
                 f"PropertyValueAliases.txt:{line_number}: expected 2+ fields"
@@ -273,6 +303,7 @@ def _load_aliases(data_root: Path) -> AliasCatalog:
 
 def _load_unicode_data(
     data_root: Path,
+    source_bytes: Mapping[str, bytes],
     aliases: AliasCatalog,
 ) -> tuple[
     tuple[RangeValue, ...],
@@ -285,9 +316,8 @@ def _load_unicode_data(
     decompositions: dict[int, tuple[int, ...]] = {}
     bidi_mirrored: list[RangeSpan] = []
     pending_range: tuple[int, str, int, bool] | None = None
-    path = data_root / "UnicodeData.txt"
-
-    for line_number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+    document = _read_source_text(data_root, source_bytes, "UnicodeData.txt")
+    for line_number, line in enumerate(document.splitlines(), 1):
         fields = line.split(";")
         if len(fields) != 15:
             raise Unicode16BuildError(
@@ -385,10 +415,11 @@ def _load_unicode_data(
 
 def _load_script_data(
     data_root: Path,
+    source_bytes: Mapping[str, bytes],
     aliases: AliasCatalog,
 ) -> tuple[tuple[RangeValue, ...], tuple[RangeValue, ...]]:
     scripts: list[RangeValue] = []
-    for line_number, fields in _fields(data_root / "Scripts.txt"):
+    for line_number, fields in _fields(data_root, source_bytes, "Scripts.txt"):
         if len(fields) < 2:
             raise Unicode16BuildError(f"Scripts.txt:{line_number}: expected 2 fields")
         first, last = _parse_range(fields[0], f"Scripts.txt:{line_number}")
@@ -396,7 +427,9 @@ def _load_script_data(
         scripts.append((first, last, value))
 
     extensions: list[RangeValue] = []
-    for line_number, fields in _fields(data_root / "ScriptExtensions.txt"):
+    for line_number, fields in _fields(
+        data_root, source_bytes, "ScriptExtensions.txt"
+    ):
         if len(fields) < 2:
             raise Unicode16BuildError(
                 f"ScriptExtensions.txt:{line_number}: expected 2 fields"
@@ -419,11 +452,14 @@ def _load_script_data(
 
 def _load_grapheme_breaks(
     data_root: Path,
+    source_bytes: Mapping[str, bytes],
     aliases: AliasCatalog,
 ) -> tuple[RangeValue, ...]:
     ranges: list[RangeValue] = []
     for line_number, fields in _fields(
-        data_root / "auxiliary" / "GraphemeBreakProperty.txt"
+        data_root,
+        source_bytes,
+        "auxiliary/GraphemeBreakProperty.txt",
     ):
         if len(fields) < 2:
             raise Unicode16BuildError(
@@ -439,10 +475,13 @@ def _load_grapheme_breaks(
 
 def _load_indic_conjunct_breaks(
     data_root: Path,
+    source_bytes: Mapping[str, bytes],
     aliases: AliasCatalog,
 ) -> tuple[RangeValue, ...]:
     ranges: list[RangeValue] = []
-    for line_number, fields in _fields(data_root / "DerivedCoreProperties.txt"):
+    for line_number, fields in _fields(
+        data_root, source_bytes, "DerivedCoreProperties.txt"
+    ):
         if len(fields) != 3 or aliases.canonical_property(fields[1]) != "Indic_Conjunct_Break":
             continue
         first, last = _parse_range(
@@ -457,12 +496,15 @@ def _load_indic_conjunct_breaks(
 
 def _load_quick_checks(
     data_root: Path,
+    source_bytes: Mapping[str, bytes],
     aliases: AliasCatalog,
 ) -> dict[str, tuple[RangeValue, ...]]:
     ranges: dict[str, list[RangeValue]] = {
         name: [] for name in QUICK_CHECK_PROPERTIES
     }
-    for line_number, fields in _fields(data_root / "DerivedNormalizationProps.txt"):
+    for line_number, fields in _fields(
+        data_root, source_bytes, "DerivedNormalizationProps.txt"
+    ):
         if len(fields) != 3:
             continue
         property_name = aliases.canonical_property(fields[1])
@@ -481,22 +523,23 @@ def _load_quick_checks(
 
 def _load_binary_properties(
     data_root: Path,
+    source_bytes: Mapping[str, bytes],
     aliases: AliasCatalog,
     general_categories: Sequence[RangeValue],
     bidi_mirrored: Sequence[RangeSpan],
 ) -> dict[str, tuple[RangeSpan, ...]]:
     raw: dict[str, list[RangeSpan]] = defaultdict(list)
-    paths = (
-        data_root / "PropList.txt",
-        data_root / "DerivedCoreProperties.txt",
-        data_root / "DerivedNormalizationProps.txt",
-        data_root / "emoji" / "emoji-data.txt",
+    relative_paths = (
+        "PropList.txt",
+        "DerivedCoreProperties.txt",
+        "DerivedNormalizationProps.txt",
+        "emoji/emoji-data.txt",
     )
-    for path in paths:
-        for line_number, fields in _fields(path):
+    for relative in relative_paths:
+        for line_number, fields in _fields(data_root, source_bytes, relative):
             if len(fields) != 2:
                 continue
-            first, last = _parse_range(fields[0], f"{path.name}:{line_number}")
+            first, last = _parse_range(fields[0], f"{relative}:{line_number}")
             property_name = aliases.canonical_property(fields[1])
             raw[property_name].append((first, last))
 
@@ -521,12 +564,14 @@ def _load_binary_properties(
 
 def _load_string_properties(
     data_root: Path,
+    source_bytes: Mapping[str, bytes],
     aliases: AliasCatalog,
 ) -> tuple[dict[str, tuple[Sequence, ...]], tuple[str, ...]]:
     raw: dict[str, set[Sequence]] = defaultdict(set)
     for relative in ("emoji-sequences.txt", "emoji-zwj-sequences.txt"):
-        path = data_root / "emoji" / relative
-        for line_number, fields in _fields(path):
+        for line_number, fields in _fields(
+            data_root, source_bytes, f"emoji/{relative}"
+        ):
             if len(fields) < 2:
                 raise Unicode16BuildError(f"{relative}:{line_number}: expected 2 fields")
             tokens = fields[0].split()
@@ -579,6 +624,7 @@ def _load_string_properties(
 
 def _load_compositions(
     data_root: Path,
+    source_bytes: Mapping[str, bytes],
     aliases: AliasCatalog,
     decompositions: dict[int, tuple[int, ...]],
     binary_properties: dict[str, tuple[RangeSpan, ...]],
@@ -588,7 +634,9 @@ def _load_compositions(
         raise Unicode16BuildError("Full_Composition_Exclusion data is missing")
 
     primary_exclusions: list[RangeSpan] = []
-    for line_number, fields in _fields(data_root / "CompositionExclusions.txt"):
+    for line_number, fields in _fields(
+        data_root, source_bytes, "CompositionExclusions.txt"
+    ):
         if len(fields) < 1:
             continue
         primary_exclusions.append(
@@ -620,7 +668,10 @@ def _load_compositions(
     )
 
 
-def build_tables(input_manifest: InputManifest) -> BuildResult:
+def build_tables(
+    input_manifest: InputManifest,
+    source_bytes: Mapping[str, bytes] | None = None,
+) -> BuildResult:
     """Parse all pinned inputs into canonical, sorted lookup tables."""
     pinned_paths = {pin.path for pin in input_manifest.sources}
     missing = sorted(REQUIRED_BUILD_INPUT_PATHS - pinned_paths)
@@ -630,23 +681,40 @@ def build_tables(input_manifest: InputManifest) -> BuildResult:
         )
 
     data_root = input_manifest.data_root
-    aliases = _load_aliases(data_root)
+    verified_bytes = (
+        input_manifest.source_bytes if source_bytes is None else source_bytes
+    )
+    aliases = _load_aliases(data_root, verified_bytes)
     (
         general_categories,
         combining_classes,
         decompositions,
         bidi_mirrored,
-    ) = _load_unicode_data(data_root, aliases)
-    scripts, script_extensions = _load_script_data(data_root, aliases)
-    grapheme_breaks = _load_grapheme_breaks(data_root, aliases)
-    indic_conjunct_breaks = _load_indic_conjunct_breaks(data_root, aliases)
-    quick_checks = _load_quick_checks(data_root, aliases)
-    binary_properties = _load_binary_properties(
-        data_root, aliases, general_categories, bidi_mirrored
+    ) = _load_unicode_data(data_root, verified_bytes, aliases)
+    scripts, script_extensions = _load_script_data(
+        data_root, verified_bytes, aliases
     )
-    string_properties, v_mode_properties = _load_string_properties(data_root, aliases)
+    grapheme_breaks = _load_grapheme_breaks(data_root, verified_bytes, aliases)
+    indic_conjunct_breaks = _load_indic_conjunct_breaks(
+        data_root, verified_bytes, aliases
+    )
+    quick_checks = _load_quick_checks(data_root, verified_bytes, aliases)
+    binary_properties = _load_binary_properties(
+        data_root,
+        verified_bytes,
+        aliases,
+        general_categories,
+        bidi_mirrored,
+    )
+    string_properties, v_mode_properties = _load_string_properties(
+        data_root, verified_bytes, aliases
+    )
     compositions = _load_compositions(
-        data_root, aliases, decompositions, binary_properties
+        data_root,
+        verified_bytes,
+        aliases,
+        decompositions,
+        binary_properties,
     )
 
     for required in (

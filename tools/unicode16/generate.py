@@ -67,7 +67,7 @@ def main(argv: list[str] | None = None) -> int:
             data_root_override=args.data_root,
             verify_hashes=True,
         )
-        tables = build_tables(pinned)
+        tables = build_tables(pinned, source_bytes=pinned.source_bytes)
         outputs = render_outputs(tables, pinned)
         write_outputs(args.output_dir, outputs)
         manifest = json.loads(outputs[OUTPUT_MANIFEST])
