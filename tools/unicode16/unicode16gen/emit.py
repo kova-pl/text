@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import tempfile
 from typing import Sequence
 
@@ -705,13 +706,76 @@ def _write_read_only(path: Path, payload: bytes) -> None:
         raise
 
 
+def _remove_tree(path: Path) -> None:
+    if not path.exists():
+        return
+    for child in path.rglob("*"):
+        try:
+            child.chmod(0o700)
+        except OSError:
+            pass
+    try:
+        path.chmod(0o700)
+    except OSError:
+        pass
+    shutil.rmtree(path)
+
+
+def _stage_outputs(output_dir: Path, outputs: dict[str, bytes]) -> Path:
+    staging = Path(
+        tempfile.mkdtemp(
+            prefix=f".{output_dir.name}.",
+            suffix=".tmp",
+            dir=output_dir.parent,
+        )
+    )
+    directory_mode = (
+        output_dir.stat().st_mode & 0o777 if output_dir.exists() else 0o755
+    )
+    try:
+        for name, payload in outputs.items():
+            _write_read_only(staging / name, payload)
+        staging.chmod(directory_mode)
+        return staging
+    except BaseException:
+        _remove_tree(staging)
+        raise
+
+
+def _publish_outputs(staging: Path, output_dir: Path) -> None:
+    if not output_dir.exists():
+        os.replace(staging, output_dir)
+        return
+
+    backup = Path(
+        tempfile.mkdtemp(
+            prefix=f".{output_dir.name}.",
+            suffix=".bak",
+            dir=output_dir.parent,
+        )
+    )
+    backup.rmdir()
+    os.replace(output_dir, backup)
+    try:
+        os.replace(staging, output_dir)
+    except BaseException:
+        os.replace(backup, output_dir)
+        raise
+    _remove_tree(backup)
+
+
 def write_outputs(output_dir: Path, outputs: dict[str, bytes]) -> None:
-    """Atomically publish deterministic, read-only artifacts."""
-    output_dir.mkdir(parents=True, exist_ok=True)
-    if not output_dir.is_dir():
+    """Atomically publish a complete, deterministic artifact set."""
+    output_dir.parent.mkdir(parents=True, exist_ok=True)
+    if output_dir.exists() and not output_dir.is_dir():
         raise NotADirectoryError(output_dir)
     unexpected = sorted(set(outputs) - set(OUTPUT_NAMES))
     if unexpected:
         raise ValueError(f"unexpected output artifacts: {unexpected!r}")
-    for name, payload in outputs.items():
-        _write_read_only(output_dir / name, payload)
+
+    staging = _stage_outputs(output_dir, outputs)
+    try:
+        _publish_outputs(staging, output_dir)
+    except BaseException:
+        _remove_tree(staging)
+        raise

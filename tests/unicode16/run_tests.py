@@ -40,7 +40,7 @@ if str(TOOL_DIR) not in sys.path:
 
 from lookup import Unicode16LookupError, Unicode16Tables  # noqa: E402
 from unicode16gen import ManifestError, build_tables, load_input_manifest  # noqa: E402
-from unicode16gen.emit import _write_read_only  # noqa: E402
+from unicode16gen.emit import _write_read_only, write_outputs  # noqa: E402
 
 
 def digest_lines(entries: list[tuple[str, str]]) -> str:
@@ -372,6 +372,57 @@ class Unicode16Acceptance(unittest.TestCase):
                 )
                 self.assertNotIn(".tmp", path.name)
             self.assertEqual({path.name for path in output_dir.iterdir()}, OUTPUT_NAMES)
+            self.assertEqual(
+                [
+                    path
+                    for path in output_dir.parent.iterdir()
+                    if path.name.startswith(f".{output_dir.name}.")
+                ],
+                [],
+                label,
+            )
+
+    def test_interrupted_output_publish_preserves_previous_artifacts(self) -> None:
+        parent = self.temp / "atomic-output"
+        output_dir = parent / "generated"
+        output_dir.mkdir(parents=True)
+        previous = {
+            name: f"previous {name}\n".encode("utf-8")
+            for name in sorted(OUTPUT_NAMES)
+        }
+        for name, payload in previous.items():
+            path = output_dir / name
+            path.write_bytes(payload)
+            path.chmod(0o444)
+
+        original_replace = os.replace
+        interrupted = False
+
+        def interrupt_staging_swap(source: str, destination: str) -> None:
+            nonlocal interrupted
+            if Path(destination) == output_dir and not interrupted:
+                interrupted = True
+                raise OSError("injected output publish interruption")
+            original_replace(source, destination)
+
+        with mock.patch(
+            "unicode16gen.emit.os.replace",
+            side_effect=interrupt_staging_swap,
+        ):
+            with self.assertRaisesRegex(
+                OSError,
+                "injected output publish interruption",
+            ):
+                write_outputs(output_dir, self.generated["primary"][1])
+
+        self.assertTrue(interrupted)
+        self.assertEqual(
+            {path.name: path.read_bytes() for path in output_dir.iterdir()},
+            previous,
+        )
+        for path in output_dir.iterdir():
+            self.assertEqual(path.stat().st_mode & 0o777, 0o444, path.name)
+        self.assertEqual(list(parent.iterdir()), [output_dir])
 
     def test_interrupted_artifact_publish_keeps_read_only_files(self) -> None:
         target = self.temp / "interrupted-artifact"
