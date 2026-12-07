@@ -4,6 +4,24 @@
 
 Pure-Kova text processing, structured document, and editing primitives. This repository provides persistent document models, deterministic editing transactions, Unicode segmentation and typography rules, math and syntax formatting, and local storage and export packages.
 
+## Unicode Data
+
+The vendored [`tools/unicode16`](./tools/unicode16) pipeline pins Unicode
+16.0.0 UCD inputs, their byte sizes and SHA-256 digests, and deterministic
+golden lookup tables. The existing Unicode 17.0.0 data under
+[`x/text/rules`](./x/text/rules) is independent and remains the runtime
+segmentation source.
+
+The UCD inputs and generated Unicode 16.0.0 artifacts are distributed under
+the [Unicode License V3](./x/text/rules/UNICODE-LICENSE.txt) (`Unicode-3.0`);
+see [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md). Verify the complete
+pipeline offline, including byte-for-byte regeneration and tamper rejection,
+with:
+
+```bash
+bash tests/unicode16/run_tests.sh
+```
+
 ## License
 
 Unless explicitly stated otherwise, original code in this repository is dual-licensed under either of:
