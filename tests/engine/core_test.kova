@@ -74,9 +74,12 @@ fn verify_invalid_late_step() {
     assert_eq(some(doc.block(id)).inline().text(), "a")
 }
 
-test "preview transforms marked UTF-8 text and inverts each step in reverse order" { verify_marked_text_preview() }
-test "a single step inverse restores selection after a UTF-8 replacement" { verify_utf8_step_inverse() }
-test "invalid late steps reject the entire preview" { verify_invalid_late_step() }
+@test("preview transforms marked UTF-8 text and inverts each step in reverse order")
+fn __test_tests_engine_core_test_0_1() -> void { verify_marked_text_preview() }
+@test("a single step inverse restores selection after a UTF-8 replacement")
+fn __test_tests_engine_core_test_0_2() -> void { verify_utf8_step_inverse() }
+@test("invalid late steps reject the entire preview")
+fn __test_tests_engine_core_test_0_3() -> void { verify_invalid_late_step() }
 
 fn main() {
     verify_marked_text_preview()

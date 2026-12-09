@@ -55,7 +55,7 @@ fn validate_backup_policy(policy: BackupPolicy) -> Result[void, StoreErr] {
 
 fn open_directory(path: String) -> Result[OsFs, StoreErr] {
     if !valid_path(path) || path == ":memory:" { return Err(StoreErr.InvalidInput("expected a directory path")) }
-    let fs = OsFs.open(path) catch |error| { return Err(StoreErr.FileSystem(error)) }
+    let fs = OsFs.open(path) catch error { return Err(StoreErr.FileSystem(error)) }
     return Ok(fs)
 }
 
@@ -79,7 +79,7 @@ struct BackupArea {
 impl BackupArea {
     fn create(root: String) -> Result[BackupArea, StoreErr] {
         let fs = try open_directory(root)
-        let name = fs.temp_dir() catch |error| {
+        let name = fs.temp_dir() catch error {
             fs.destroy()
             return Err(StoreErr.FileSystem(error))
         }
@@ -91,7 +91,7 @@ impl BackupArea {
     fn path(self, file: String) -> String { return path_join(self.root, self.relative(file)) }
 
     fn write(self, file: String, bytes: Bytes) -> Result[void, StoreErr] {
-        self.fs.write_bytes_atomic(self.relative(file), bytes) catch |error| { return Err(StoreErr.FileSystem(error)) }
+        self.fs.write_bytes_atomic(self.relative(file), bytes) catch error { return Err(StoreErr.FileSystem(error)) }
         // Persist the renamed file entry in its generation directory, then
         // persist that generation directory entry in the backup root.
         try sync_directory(path_join(self.root, self.name))
@@ -101,17 +101,17 @@ impl BackupArea {
 
     fn clean_stage(self) -> void {
         let path = self.relative(STAGED_DB)
-        self.fs.remove(path) catch |_| {}
-        self.fs.remove(path ++ "-wal") catch |_| {}
-        self.fs.remove(path ++ "-shm") catch |_| {}
-        self.fs.remove(path ++ "-journal") catch |_| {}
+        self.fs.remove(path) catch {}
+        self.fs.remove(path + "-wal") catch {}
+        self.fs.remove(path + "-shm") catch {}
+        self.fs.remove(path + "-journal") catch {}
     }
 
     fn discard(self) -> void {
         self.clean_stage()
-        self.fs.remove(self.relative(SNAPSHOT_FILE)) catch |_| {}
-        self.fs.remove(self.relative(RECOVERED_DB)) catch |_| {}
-        self.fs.remove(self.name) catch |_| {}
+        self.fs.remove(self.relative(SNAPSHOT_FILE)) catch {}
+        self.fs.remove(self.relative(RECOVERED_DB)) catch {}
+        self.fs.remove(self.name) catch {}
     }
 }
 
@@ -130,7 +130,7 @@ fn create_verified_backup(db: SqliteDb, directory: String) -> Result[BackupSnaps
 fn backup_in_scratch(db: SqliteDb, directory: String) -> Result[BackupSnapshot, StoreErr] {
     let area = try BackupArea.create(directory)
     defer area.fs.destroy()
-    let snapshot = publish_snapshot(db, area) catch |error| {
+    let snapshot = publish_snapshot(db, area) catch error {
         area.discard()
         return Err(error)
     }
@@ -141,21 +141,21 @@ fn publish_snapshot(db: SqliteDb, area: BackupArea) -> Result[BackupSnapshot, St
     try db.backup_to(area.path(STAGED_DB))
     let report = try verify_path(area.path(STAGED_DB), true)
     let stage = area.relative(STAGED_DB)
-    let raw = area.fs.read_bytes(stage, LAST_SEQUENCE) catch |error| { return Err(StoreErr.FileSystem(error)) }
+    let raw = area.fs.read_bytes(stage, LAST_SEQUENCE) catch error { return Err(StoreErr.FileSystem(error)) }
     defer raw.destroy()
-    area.fs.remove(stage) catch |error| { return Err(StoreErr.FileSystem(error)) }
+    area.fs.remove(stage) catch error { return Err(StoreErr.FileSystem(error)) }
 
     let crc = snapshot_crc32(raw, 0)
     let digest = u32_encode_le(crc)
-    let envelope = Bytes.from_str(SNAPSHOT_MAGIC) catch |error| { return Err(StoreErr.from_bytes(error)) }
+    let envelope = Bytes.from_str(SNAPSHOT_MAGIC) catch error { return Err(StoreErr.from_bytes(error)) }
     defer envelope.destroy()
     let mut index = 0
     while index < digest.len() {
-        let byte = digest.at(index) orelse 0
-        envelope.push_byte(byte) catch |error| { return Err(StoreErr.from_bytes(error)) }
+        let byte = digest.at(index) ?? 0
+        envelope.push_byte(byte) catch error { return Err(StoreErr.from_bytes(error)) }
         index += 1
     }
-    envelope.append_bytes(raw) catch |error| { return Err(StoreErr.from_bytes(error)) }
+    envelope.append_bytes(raw) catch error { return Err(StoreErr.from_bytes(error)) }
     try area.write(SNAPSHOT_FILE, envelope)
     return Ok(BackupSnapshot { path: area.path(SNAPSHOT_FILE), crc32: crc, report: report })
 }
@@ -172,7 +172,7 @@ fn snapshot_crc32(bytes: Bytes, start: i64) -> u32 {
     let mut pos = start
     let mut crc: u32 = 0xffffffff
     while pos < length {
-        let byte = bytes.at(pos) orelse 0
+        let byte = bytes.at(pos) ?? 0
         crc ^= byte as u32
         crc = (crc >> 4) ^ table[(crc & 15) as i64]
         crc = (crc >> 4) ^ table[(crc & 15) as i64]
@@ -190,22 +190,22 @@ fn read_snapshot(path: String) -> Result[SnapshotContents, StoreErr] {
     if !valid_path(path) || path == ":memory:" { return Err(StoreErr.InvalidInput("expected a backup file path")) }
     let fs = try open_directory(path_dirname(path))
     defer fs.destroy()
-    let envelope = fs.read_bytes(path_basename(path), LAST_SEQUENCE) catch |error| { return Err(StoreErr.FileSystem(error)) }
+    let envelope = fs.read_bytes(path_basename(path), LAST_SEQUENCE) catch error { return Err(StoreErr.FileSystem(error)) }
     defer envelope.destroy()
     let header_len = SNAPSHOT_MAGIC.len + 4
     if envelope.len() <= header_len { return Err(StoreErr.Corrupt("truncated notebook snapshot")) }
-    let magic = Bytes.from_str(SNAPSHOT_MAGIC) catch |error| { return Err(StoreErr.from_bytes(error)) }
+    let magic = Bytes.from_str(SNAPSHOT_MAGIC) catch error { return Err(StoreErr.from_bytes(error)) }
     defer magic.destroy()
     if !envelope.starts_with(magic) { return Err(StoreErr.Corrupt("invalid notebook snapshot header")) }
-    let digest = envelope.slice(SNAPSHOT_MAGIC.len, header_len) catch |error| { return Err(StoreErr.from_bytes(error)) }
+    let digest = envelope.slice(SNAPSHOT_MAGIC.len, header_len) catch error { return Err(StoreErr.from_bytes(error)) }
     defer digest.destroy()
-    let expected = u32_decode_le(ByteString.from_bytes(digest)) catch |_| {
+    let expected = u32_decode_le(ByteString.from_bytes(digest)) catch {
         return Err(StoreErr.Corrupt("invalid notebook snapshot CRC-32 field"))
     }
     if snapshot_crc32(envelope, header_len) != expected {
         return Err(StoreErr.Corrupt("notebook snapshot CRC-32 mismatch"))
     }
-    let raw = envelope.slice(header_len, envelope.len()) catch |error| { return Err(StoreErr.from_bytes(error)) }
+    let raw = envelope.slice(header_len, envelope.len()) catch error { return Err(StoreErr.from_bytes(error)) }
     return Ok(SnapshotContents { raw: raw, crc32: expected })
 }
 
@@ -214,7 +214,7 @@ fn check_snapshot(path: String, directory: String, recover: bool) -> Result[Back
     defer contents.raw.destroy()
     let area = try BackupArea.create(directory)
     defer area.fs.destroy()
-    let result = check_snapshot_in_area(path, contents, area, recover) catch |error| {
+    let result = check_snapshot_in_area(path, contents, area, recover) catch error {
         area.discard()
         return Err(error)
     }

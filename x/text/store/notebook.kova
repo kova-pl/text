@@ -38,8 +38,8 @@ impl Store {
     fn open_internal(path: String, backups: Option[BackupPolicy]) -> Result[Store, StoreErr] {
         if !valid_path(path) { return Err(StoreErr.InvalidInput("expected a SQLite file path or :memory:")) }
         let db = try open_db(path, StoreAccess.Create)
-        initialize(db) catch |error| {
-            db.close() catch |_| {}
+        initialize(db) catch error {
+            db.close() catch {}
             return Err(error)
         }
         return Ok(Store { db: db, backups: backups })
@@ -181,33 +181,33 @@ fn initialize(db: SqliteDb) -> Result[void, StoreErr] {
     // SQLite returns "memory" for an in-memory database.
     let rows = try db.query("PRAGMA journal_mode=WAL")
     defer rows.destroy()
-    let mode = rows.get_str(0, 0) orelse ""
+    let mode = rows.get_str(0, 0) ?? ""
     if mode != "wal" && mode != "memory" { return Err(StoreErr.Corrupt("SQLite could not enable WAL")) }
     return Ok(void)
 }
 
 fn create_schema(db: SqliteDb) -> Result[void, StoreErr] {
-    try db.exec("CREATE TABLE store_state ( " ++
-        "id INTEGER PRIMARY KEY CHECK(id = 1), intent_seq INTEGER NOT NULL CHECK(intent_seq >= 0) " ++
+    try db.exec("CREATE TABLE store_state ( " +
+        "id INTEGER PRIMARY KEY CHECK(id = 1), intent_seq INTEGER NOT NULL CHECK(intent_seq >= 0) " +
         ")")
     try db.exec("INSERT INTO store_state VALUES (1, 0)")
-    try db.exec("CREATE TABLE notes ( " ++
-        "entry_id INTEGER PRIMARY KEY, note_id TEXT NOT NULL UNIQUE CHECK(length(note_id) > 0), " ++
-        "title TEXT NOT NULL, metadata TEXT NOT NULL, " ++
-        "revision INTEGER NOT NULL CHECK(revision > 0), " ++
-        "intent_seq INTEGER NOT NULL UNIQUE CHECK(intent_seq >= revision), " ++
-        "doc_hash INTEGER NOT NULL " ++
+    try db.exec("CREATE TABLE notes ( " +
+        "entry_id INTEGER PRIMARY KEY, note_id TEXT NOT NULL UNIQUE CHECK(length(note_id) > 0), " +
+        "title TEXT NOT NULL, metadata TEXT NOT NULL, " +
+        "revision INTEGER NOT NULL CHECK(revision > 0), " +
+        "intent_seq INTEGER NOT NULL UNIQUE CHECK(intent_seq >= revision), " +
+        "doc_hash INTEGER NOT NULL " +
         ")")
-    try db.exec("CREATE TABLE root_order ( " ++
-        "note_id TEXT PRIMARY KEY NOT NULL REFERENCES notes(note_id) ON DELETE CASCADE, " ++
-        "ids BLOB NOT NULL " ++
+    try db.exec("CREATE TABLE root_order ( " +
+        "note_id TEXT PRIMARY KEY NOT NULL REFERENCES notes(note_id) ON DELETE CASCADE, " +
+        "ids BLOB NOT NULL " +
         ")")
-    try db.exec("CREATE TABLE blocks ( " ++
-        "entry_id INTEGER PRIMARY KEY, note_id TEXT NOT NULL REFERENCES notes(note_id) ON DELETE CASCADE, " ++
-        "block_id INTEGER NOT NULL CHECK(block_id != 0), " ++
-        "parent_id INTEGER NOT NULL, " ++
-        "payload BLOB NOT NULL, plain_text TEXT NOT NULL, attributes TEXT NOT NULL, " ++
-        "UNIQUE(note_id, block_id) " ++
+    try db.exec("CREATE TABLE blocks ( " +
+        "entry_id INTEGER PRIMARY KEY, note_id TEXT NOT NULL REFERENCES notes(note_id) ON DELETE CASCADE, " +
+        "block_id INTEGER NOT NULL CHECK(block_id != 0), " +
+        "parent_id INTEGER NOT NULL, " +
+        "payload BLOB NOT NULL, plain_text TEXT NOT NULL, attributes TEXT NOT NULL, " +
+        "UNIQUE(note_id, block_id) " +
         ")")
     return create_search_schema(db)
 }
@@ -220,7 +220,7 @@ fn current_note(db: SqliteDb, note_id: String) -> Result[Option[StoredVersion], 
 }
 
 fn require_version(db: SqliteDb, note_id: String, expected: NoteVersion) -> Result[StoredVersion, StoreErr] {
-    let current = (try current_note(db, note_id)) orelse { return Err(StoreErr.NotFound) }
+    let current = (try current_note(db, note_id)) ?? { return Err(StoreErr.NotFound) }
     if current.version != expected { return Err(StoreErr.Conflict) }
     return Ok(current)
 }
@@ -240,7 +240,7 @@ fn advance_version(db: SqliteDb, current: NoteVersion) -> Result[NoteVersion, St
 }
 
 fn write_roots(db: SqliteDb, note_id: String, document: Document) -> Result[void, StoreErr] {
-    let bytes = Bytes.create() catch |error| { return Err(StoreErr.from_bytes(error)) }
+    let bytes = Bytes.create() catch error { return Err(StoreErr.from_bytes(error)) }
     defer bytes.destroy()
     try encode_roots(bytes, document)
     try execute(db, "INSERT INTO root_order VALUES (?1, ?2) ON CONFLICT(note_id) DO UPDATE SET ids=excluded.ids",
@@ -252,12 +252,12 @@ fn write_blocks(db: SqliteDb, note_id: String, delta: BlockDelta, after: Documen
     let mut touched = 0
     let mut pos = 0
     while pos < delta.len() {
-        let change = delta.change(pos) orelse { return Err(StoreErr.Corrupt("missing block delta entry")) }
+        let change = delta.change(pos) ?? { return Err(StoreErr.Corrupt("missing block delta entry")) }
         let id = SqliteValue.Int(change.id.raw as i64)
         let mut count = 0
         if let Some(revision) = change.after {
-            let block = after.block(change.id) orelse { return Err(StoreErr.Corrupt("missing changed block")) }
-            let bytes = Bytes.create() catch |error| { return Err(StoreErr.from_bytes(error)) }
+            let block = after.block(change.id) ?? { return Err(StoreErr.Corrupt("missing changed block")) }
+            let bytes = Bytes.create() catch error { return Err(StoreErr.from_bytes(error)) }
             defer bytes.destroy()
             try encode_block(bytes, block)
             let scratch = ArenaMgr.create(LAST_SEQUENCE)

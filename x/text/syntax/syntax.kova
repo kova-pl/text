@@ -209,7 +209,7 @@ impl LineText {
     fn at(self, index: i64) -> i64 {
         if index < 0 || index >= self.size { return -1 }
         if let Some(buffer) = self.buffer {
-            let byte = buffer.at(index) orelse { return -1 }
+            let byte = buffer.at(index) ?? { return -1 }
             return byte as i64
         }
         return unsafe { ptr_load[u8](self.address, index) as i64 }
@@ -1234,7 +1234,7 @@ fn lex_text(language: Language, text: LineText, in_state: LineLexState) -> Optio
         return Some(LineTokens { out_state: counted.state, spans: None })
     }
     // Count before allocating. Even long single-token lines use one span slot.
-    let spans = Vec[TokenSpan].try_owned_with_capacity(counted.count) orelse { return None }
+    let spans = Vec[TokenSpan].try_owned_with_capacity(counted.count) ?? { return None }
     let _ = lex_pass(language, text, in_state, Some(spans))
     return Some(LineTokens { out_state: counted.state, spans: Some(spans) })
 }
@@ -1262,7 +1262,7 @@ pub struct LineLexCache {
 impl LineLexCache {
     // The cache copies its input. None indicates OOM.
     pub fn create(language: Language, lines: []String) -> Option[LineLexCache] {
-        let storage = Vec[CachedLine].try_owned_with_capacity(0) orelse { return None }
+        let storage = Vec[CachedLine].try_owned_with_capacity(0) ?? { return None }
         let cache = LineLexCache { language: language, lines: storage }
         if relex_edit(cache, 0, 0, lines).status != EditStatus.Applied {
             cache.destroy()
@@ -1274,22 +1274,22 @@ impl LineLexCache {
     pub fn line_count(self) -> i64 { return self.lines.len() }
 
     pub fn out_state(self, line: i64) -> Option[LineLexState] {
-        let entry = self.lines.get(line) orelse { return None }
+        let entry = self.lines.get(line) ?? { return None }
         return Some(entry.tokens.out_state)
     }
 
     pub fn token_count(self, line: i64) -> i64 {
-        let entry = self.lines.get(line) orelse { return 0 }
+        let entry = self.lines.get(line) ?? { return 0 }
         return entry.tokens.len()
     }
 
     pub fn token(self, line: i64, index: i64) -> Option[TokenSpan] {
-        let entry = self.lines.get(line) orelse { return None }
+        let entry = self.lines.get(line) ?? { return None }
         return entry.tokens.token(index)
     }
 
     pub fn copy_tokens(self, line: i64, output: []mut TokenSpan) -> i64 {
-        let entry = self.lines.get(line) orelse { return 0 }
+        let entry = self.lines.get(line) ?? { return 0 }
         return entry.tokens.copy_tokens(output)
     }
 
@@ -1338,7 +1338,7 @@ impl DirtyLineRange {
 fn same_tokens(a: LineTokens, b: LineTokens) -> bool {
     if a.len() != b.len() { return false }
     if let Some(left) = a.spans {
-        let right = b.spans orelse { return false }
+        let right = b.spans ?? { return false }
         for index in 0..left.len() {
             let x = left[index]
             let y = right[index]
@@ -1365,8 +1365,8 @@ impl Edit {
         let oom = DirtyLineRange.empty(self.start, EditStatus.OutOfMemory)
 
         for index in 0..self.inserted {
-            let source = ByteBuffer.owned_from_str(new_lines[index]) catch |_| { return oom }
-            let tokens = lex_text(cache.language, LineText.buffered(source), state) orelse {
+            let source = ByteBuffer.owned_from_str(new_lines[index]) catch { return oom }
+            let tokens = lex_text(cache.language, LineText.buffered(source), state) ?? {
                 source.destroy()
                 return oom
             }
@@ -1389,7 +1389,7 @@ impl Edit {
                 cache.language,
                 LineText.buffered(old.source),
                 state,
-            ) orelse { return oom }
+            ) ?? { return oom }
             if !same_tokens(tokens, old.tokens) {
                 dirty.include(self.start + self.staged.len())
             }
@@ -1457,8 +1457,8 @@ pub fn relex_edit(
         return DirtyLineRange.empty(start_line, EditStatus.Applied)
     }
     let oom = DirtyLineRange.empty(start_line, EditStatus.OutOfMemory)
-    let new_count = (old_count - deleted_lines).checked_add(inserted) orelse { return oom }
-    let staged = Vec[CachedLine].try_owned_with_capacity(inserted) orelse { return oom }
+    let new_count = (old_count - deleted_lines).checked_add(inserted) ?? { return oom }
+    let staged = Vec[CachedLine].try_owned_with_capacity(inserted) ?? { return oom }
     defer staged.destroy()
     let edit = Edit {
         start: start_line, old_suffix: start_line + deleted_lines, inserted: inserted,

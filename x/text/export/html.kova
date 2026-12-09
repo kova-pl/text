@@ -77,26 +77,26 @@ fn html_url(url: String, image: bool) -> Option[String] {
 }
 
 fn html_element(tag: String, body: String) -> String {
-    return "<" ++ tag ++ ">" ++ body ++ "</" ++ tag ++ ">"
+    return "<" + tag + ">" + body + "</" + tag + ">"
 }
 
 fn html_span(span: InlineSpan) -> String {
     let marks = span.marks()
     let mut body = html_escape(span.text(), false)
     if marks.contains(Mark.Code) { body = html_element("code", body) }
-    if marks.contains(Mark.InlineMath) { body = "<span class=\"math\">" ++ body ++ "</span>" }
+    if marks.contains(Mark.InlineMath) { body = "<span class=\"math\">" + body + "</span>" }
     if marks.contains(Mark.Highlight) { body = html_element("mark", body) }
     if marks.contains(Mark.Strike) { body = html_element("del", body) }
     if marks.contains(Mark.Italic) { body = html_element("em", body) }
     if marks.contains(Mark.Bold) { body = html_element("strong", body) }
     let tags = marks.tags()
     defer tags.destroy()
-    for tag in tags { body = "<span data-tag=\"" ++ html_escape(tag, true) ++ "\">" ++ body ++ "</span>" }
+    for tag in tags { body = "<span data-tag=\"" + html_escape(tag, true) + "\">" + body + "</span>" }
     let links = marks.links()
     defer links.destroy()
     for url in links {
         if let Some(safe) = html_url(url, false) {
-            return "<a href=\"" ++ safe ++ "\">" ++ body ++ "</a>"
+            return "<a href=\"" + safe + "\">" + body + "</a>"
         }
     }
     return body
@@ -107,7 +107,7 @@ fn html_inline(content: InlineContent) -> String {
     defer parts.destroy()
     let mut index = 0
     while index < content.span_count() {
-        let span = content.span(index) orelse { break }
+        let span = content.span(index) ?? { break }
         parts.push(html_span(span))
         index += 1
     }
@@ -119,7 +119,7 @@ fn html_children(block: Block) -> String {
     defer parts.destroy()
     let mut index = 0
     while index < block.child_count() {
-        let child = block.child(index) orelse { break }
+        let child = block.child(index) ?? { break }
         parts.push(html_block(child))
         index += 1
     }
@@ -131,7 +131,7 @@ fn html_list(block: Block, kind: BlockKind) -> String {
     defer parts.destroy()
     let (opening, closing) = match kind {
         BlockKind.OrderedList(start) =>
-            (if start == 1 { "<ol>" } else { "<ol start=\"" ++ fmt_i64(start) ++ "\">" }, "</ol>"),
+            (if start == 1 { "<ol>" } else { "<ol start=\"" + fmt_i64(start) + "\">" }, "</ol>"),
         BlockKind.TaskList(_) => ("<ul class=\"task-list\">", "</ul>"),
         _ => ("<ul>", "</ul>"),
     }
@@ -139,7 +139,7 @@ fn html_list(block: Block, kind: BlockKind) -> String {
     let mut index = 0
     let count = block.child_count()
     while index < count || (count == 0 && index == 0) {
-        let item = if count == 0 { block } else { block.child(index) orelse { break } }
+        let item = if count == 0 { block } else { block.child(index) ?? { break } }
         let (marker, body) = match kind {
             BlockKind.TaskList(checked) => {
                 let (item_checked, content) = task_item(item, checked)
@@ -150,7 +150,7 @@ fn html_list(block: Block, kind: BlockKind) -> String {
             _ => ("", item.inline()),
         }
         let children = html_children(item)
-        parts.push(html_element("li", marker ++ html_inline(body) ++ children))
+        parts.push(html_element("li", marker + html_inline(body) + children))
         index += 1
     }
     parts.push(closing)
@@ -170,7 +170,7 @@ fn html_table(table: Block, rows: i64, columns: i64) -> String {
         let mut column = 0
         while column < columns {
             let cell = html_inline(cell_inline(table, columns, row, column))
-            parts.push(if row == 0 { "<th scope=\"col\">" ++ cell ++ "</th>" } else { html_element("td", cell) })
+            parts.push(if row == 0 { "<th scope=\"col\">" + cell + "</th>" } else { html_element("td", cell) })
             column += 1
         }
         parts.push("</tr>")
@@ -185,32 +185,32 @@ fn html_table(table: Block, rows: i64, columns: i64) -> String {
 fn html_figure(block: Block, source: String, caption: String) -> String {
     let inline = block.inline().text()
     let alt = if inline == "" { caption } else { inline }
-    let safe = html_url(source, true) orelse ""
+    let safe = html_url(source, true) ?? ""
     let image = if safe != "" {
-        "<img src=\"" ++ safe ++ "\" alt=\"" ++ html_escape(alt, true) ++ "\">"
+        "<img src=\"" + safe + "\" alt=\"" + html_escape(alt, true) + "\">"
     } else if inline != "" { html_element("span", html_escape(inline, false)) } else { "" }
     let label = if caption == "" { "" } else { html_element("figcaption", html_escape(caption, false)) }
-    return html_element("figure", image ++ label)
+    return html_element("figure", image + label)
 }
 
 fn html_block(block: Block) -> String {
     let inline = block.inline()
     let kind = block.kind()
     return match kind {
-        BlockKind.Paragraph => html_element("p", html_inline(inline)) ++ html_children(block),
-        BlockKind.Heading(level) => html_element("h" ++ fmt_i64(level), html_inline(inline)) ++ html_children(block),
+        BlockKind.Paragraph => html_element("p", html_inline(inline)) + html_children(block),
+        BlockKind.Heading(level) => html_element("h" + fmt_i64(level), html_inline(inline)) + html_children(block),
         BlockKind.CodeFence(language) => {
-            let info = if language == "" { "" } else { " class=\"language-" ++ html_escape(language, true) ++ "\"" }
-            "<pre><code" ++ info ++ ">" ++ html_escape(inline.text(), false) ++ "</code></pre>"
+            let info = if language == "" { "" } else { " class=\"language-" + html_escape(language, true) + "\"" }
+            "<pre><code" + info + ">" + html_escape(inline.text(), false) + "</code></pre>"
         },
-        BlockKind.MathBlock => "<div class=\"math\">" ++ html_escape(inline.text(), false) ++ "</div>",
+        BlockKind.MathBlock => "<div class=\"math\">" + html_escape(inline.text(), false) + "</div>",
         BlockKind.Quote => {
             let body = if inline.span_count() == 0 { "" } else { html_element("p", html_inline(inline)) }
-            html_element("blockquote", body ++ html_children(block))
+            html_element("blockquote", body + html_children(block))
         },
         BlockKind.Callout => {
             let body = if inline.span_count() == 0 { "" } else { html_element("header", html_inline(inline)) }
-            "<aside class=\"callout\">" ++ body ++ html_children(block) ++ "</aside>"
+            "<aside class=\"callout\">" + body + html_children(block) + "</aside>"
         },
         BlockKind.BulletList => html_list(block, kind),
         BlockKind.OrderedList(_) => html_list(block, kind),
@@ -230,7 +230,7 @@ pub fn export_html(document: Document, standalone: bool) -> String {
     let mut title = ""
     let mut index = 0
     while index < document.root_count() {
-        let block = document.root(index) orelse { break }
+        let block = document.root(index) ?? { break }
         if !is_frontmatter_block(block) {
             parts.push(html_block(block))
             if standalone && title == "" {
@@ -242,6 +242,6 @@ pub fn export_html(document: Document, standalone: bool) -> String {
     let body = join_text(parts, "\n")
     if !standalone { return body }
     let heading = if title == "" { "Document" } else { html_escape(title, false) }
-    return "<!doctype html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<title>" ++ heading ++
-        "</title>\n</head>\n<body>\n<main>\n" ++ body ++ "\n</main>\n</body>\n</html>\n"
+    return "<!doctype html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<title>" + heading +
+        "</title>\n</head>\n<body>\n<main>\n" + body + "\n</main>\n</body>\n</html>\n"
 }

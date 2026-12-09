@@ -52,14 +52,14 @@ fn table_kind(kind: BlockKind) -> bool {
 }
 
 fn parent_of(document: Document, id: NodeId) -> Result[NodeId, EngineErr] {
-    let parent = document.parent_id(id) orelse { return Err(EngineErr.MissingBlock(id)) }
+    let parent = document.parent_id(id) ?? { return Err(EngineErr.MissingBlock(id)) }
     return Ok(parent)
 }
 
 // A nil parent denotes the ordered root list.
 fn sibling_at(document: Document, parent: NodeId, index: i64) -> Option[Block] {
     if parent.is_nil() { return document.root(index) }
-    let block = document.block(parent) orelse { return None }
+    let block = document.block(parent) ?? { return None }
     return block.child(index)
 }
 
@@ -73,7 +73,7 @@ fn sibling_index(document: Document, parent: NodeId, id: NodeId) -> Result[i64, 
 }
 
 fn is_table(document: Document, id: NodeId) -> bool {
-    let block = document.block(id) orelse { return false }
+    let block = document.block(id) ?? { return false }
     return table_kind(block.kind())
 }
 
@@ -92,7 +92,7 @@ fn splice_siblings(frame: EditFrame, patch: SiblingRestore) -> Result[StepOutcom
     errdefer removed.destroy()
     let mut index = 0
     while index < patch.count {
-        let block = sibling_at(frame.document, patch.parent, patch.start + index) orelse {
+        let block = sibling_at(frame.document, patch.parent, patch.start + index) ?? {
             return Err(EngineErr.InvalidStructure(patch.parent))
         }
         removed.push(block)
@@ -117,12 +117,12 @@ fn splice_roots(document: Document, patch: SiblingRestore) -> Result[Document, E
     let mut next = document
     let mut remaining = patch.count
     while remaining > 0 {
-        next = next.remove_root(patch.start) orelse { return Err(EngineErr.InvalidStructure(patch.parent)) }
+        next = next.remove_root(patch.start) ?? { return Err(EngineErr.InvalidStructure(patch.parent)) }
         remaining -= 1
     }
     let mut index = patch.start
     for block in patch.blocks {
-        next = next.insert_root(index, block) orelse { return Err(EngineErr.InvalidStructure(block.id())) }
+        next = next.insert_root(index, block) ?? { return Err(EngineErr.InvalidStructure(block.id())) }
         index += 1
     }
     return Ok(next)
@@ -134,7 +134,7 @@ fn splice_children(document: Document, patch: SiblingRestore) -> Result[Document
     defer children.destroy()
     let mut index = 0
     while index < patch.start {
-        let child = parent.child(index) orelse { return Err(EngineErr.InvalidStructure(patch.parent)) }
+        let child = parent.child(index) ?? { return Err(EngineErr.InvalidStructure(patch.parent)) }
         children.push(child)
         index += 1
     }
@@ -144,8 +144,8 @@ fn splice_children(document: Document, patch: SiblingRestore) -> Result[Document
         children.push(child)
         index += 1
     }
-    let replacement = with_children(parent, children) orelse { return Err(EngineErr.InvalidStructure(patch.parent)) }
-    let next = document.replace_block(replacement) orelse { return Err(EngineErr.InvalidStructure(patch.parent)) }
+    let replacement = with_children(parent, children) ?? { return Err(EngineErr.InvalidStructure(patch.parent)) }
+    let next = document.replace_block(replacement) ?? { return Err(EngineErr.InvalidStructure(patch.parent)) }
     return Ok(next)
 }
 
@@ -163,7 +163,7 @@ fn split_block(frame: EditFrame, id: NodeId, offset: i64, new_id: NodeId) -> Res
         return Err(EngineErr.InvalidStructure(id))
     }
     if let Some(_) = frame.document.block(new_id) { return Err(EngineErr.InvalidStructure(new_id)) }
-    let (left, right) = block.inline().split_at_byte(offset) orelse {
+    let (left, right) = block.inline().split_at_byte(offset) ?? {
         return Err(EngineErr.InvalidRange(id, TextRange { start: offset, end: offset }))
     }
     let index = try sibling_index(frame.document, parent, id)
@@ -188,7 +188,7 @@ fn join_blocks(frame: EditFrame, left_id: NodeId, right_id: NodeId) -> Result[St
     let right = try get_block(frame.document, right_id)
     let parent = try parent_of(frame.document, left_id)
     let index = try sibling_index(frame.document, parent, left_id)
-    let next = sibling_at(frame.document, parent, index + 1) orelse {
+    let next = sibling_at(frame.document, parent, index + 1) ?? {
         return Err(EngineErr.InvalidStructure(right_id))
     }
     if !next.id().equals(right_id) || table_kind(left.kind()) || table_kind(right.kind()) ||
@@ -203,7 +203,7 @@ fn join_blocks(frame: EditFrame, left_id: NodeId, right_id: NodeId) -> Result[St
         children.push(child)
         child_index += 1
     }
-    let combined = with_children(left.with_inline(left.inline().concat(right.inline())), children) orelse {
+    let combined = with_children(left.with_inline(left.inline().concat(right.inline())), children) ?? {
         return Err(EngineErr.InvalidStructure(left_id))
     }
     let offset = left.inline().byte_len()
@@ -221,7 +221,7 @@ fn indent_block(frame: EditFrame, id: NodeId) -> Result[StepOutcome, EngineErr] 
     let block = try get_block(frame.document, id)
     let parent = try parent_of(frame.document, id)
     let index = try sibling_index(frame.document, parent, id)
-    let previous = sibling_at(frame.document, parent, index - 1) orelse {
+    let previous = sibling_at(frame.document, parent, index - 1) ?? {
         return Err(EngineErr.InvalidStructure(id))
     }
     if table_kind(previous.kind()) || is_table(frame.document, parent) {
@@ -230,7 +230,7 @@ fn indent_block(frame: EditFrame, id: NodeId) -> Result[StepOutcome, EngineErr] 
     let children = child_list(previous)
     defer children.destroy()
     children.push(block)
-    let nested = with_children(previous, children) orelse { return Err(EngineErr.InvalidStructure(id)) }
+    let nested = with_children(previous, children) ?? { return Err(EngineErr.InvalidStructure(id)) }
     return splice(frame, parent, index - 1, 2, [nested], frame.selection)
 }
 
@@ -248,7 +248,7 @@ fn outdent_block(frame: EditFrame, id: NodeId) -> Result[StepOutcome, EngineErr]
     let children = child_list(parent)
     defer children.destroy()
     let _ = children.remove(index)
-    let shortened = with_children(parent, children) orelse { return Err(EngineErr.InvalidStructure(id)) }
+    let shortened = with_children(parent, children) ?? { return Err(EngineErr.InvalidStructure(id)) }
     return splice(frame, grandparent, position, 1, [shortened, block], frame.selection)
 }
 
@@ -257,7 +257,7 @@ fn set_block_kind(frame: EditFrame, id: NodeId, kind: BlockKind) -> Result[StepO
     if block.child_count() > 0 && !table_shape_fits(kind, block.child_count()) {
         return Err(EngineErr.InvalidStructure(id))
     }
-    let replacement = block.with_kind(kind) orelse { return Err(EngineErr.InvalidStructure(id)) }
+    let replacement = block.with_kind(kind) ?? { return Err(EngineErr.InvalidStructure(id)) }
     let mut selection = frame.selection
     if let Some(Selection.CellGrid(table, r0, c0, r1, c1)) = selection {
         if table.equals(id) && !grid_fits(kind, r0, c0, r1, c1) { selection = None }

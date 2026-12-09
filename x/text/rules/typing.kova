@@ -51,7 +51,7 @@ pub fn auto_pair_input(
     }
     let mut index = 0
     while index < pairs.len() {
-        let pair = pairs.get(index) orelse { break }
+        let pair = pairs.get(index) ?? { break }
         if pair.open != "" && typed == pair.close && bytes_match(text, caret, typed) {
             let edit = replacement_edit(text, caret, caret, "")
             return Some(text_action(RuleKind.SkipCloser, edit, caret + byte_len(typed)))
@@ -60,12 +60,12 @@ pub fn auto_pair_input(
     }
     index = 0
     while index < pairs.len() {
-        let pair = pairs.get(index) orelse { break }
+        let pair = pairs.get(index) ?? { break }
         if typed == pair.open && pair.close != "" {
             if (typed == "'" || typed == "\"") && !quote_opens_after(text, caret) {
                 return None
             }
-            let edit = replacement_edit(text, caret, caret, pair.open ++ pair.close)
+            let edit = replacement_edit(text, caret, caret, pair.open + pair.close)
             return Some(text_action(RuleKind.InsertPair, edit, caret + byte_len(pair.open)))
         }
         index += 1
@@ -80,7 +80,7 @@ pub fn auto_pair_backspace(text: String, caret: i64, pairs: Vec[AutoPair]) -> Op
     }
     let mut index = 0
     while index < pairs.len() {
-        let pair = pairs.get(index) orelse { break }
+        let pair = pairs.get(index) ?? { break }
         let start = caret - byte_len(pair.open)
         if start >= 0 && pair.open != "" && pair.close != "" &&
         bytes_match(text, start, pair.open) && bytes_match(text, caret, pair.close) &&

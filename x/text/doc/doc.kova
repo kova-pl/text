@@ -131,7 +131,7 @@ impl NodeIdAllocator {
     }
 
     pub fn allocate(mut self) -> NodeId {
-        return self.try_allocate() orelse {
+        return self.try_allocate() ?? {
             assert_msg(false, "node ID space exhausted")
             return NodeId.nil()
         }
@@ -220,8 +220,8 @@ fn string_lists_equal(left: Vec[String], right: Vec[String]) -> bool {
     }
     let mut index = 0
     while index < left.len() {
-        let left_value = left.get(index) orelse ""
-        let right_value = right.get(index) orelse ""
+        let left_value = left.get(index) ?? ""
+        let right_value = right.get(index) ?? ""
         if compare_strings(left_value, right_value) != 0 {
             return false
         }
@@ -373,7 +373,7 @@ impl MarkSet {
 fn string_list_contains(values: Vec[String], value: String) -> bool {
     let mut index = 0
     while index < values.len() {
-        let current = values.get(index) orelse ""
+        let current = values.get(index) ?? ""
         if compare_strings(current, value) == 0 {
             return true
         }

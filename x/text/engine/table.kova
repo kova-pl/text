@@ -25,7 +25,7 @@ fn edit_table(frame: EditFrame, id: NodeId, edit: TableEdit) -> Result[StepOutco
 fn edit_grid(frame: EditFrame, table: Block, rows: i64, cols: i64, edit: TableEdit)
     -> Result[StepOutcome, EngineErr] {
     let invalid = EngineErr.InvalidStructure(table.id())
-    let count = cell_count(rows, cols) orelse { return Err(invalid) }
+    let count = cell_count(rows, cols) ?? { return Err(invalid) }
     if let TableEdit.SetCells(cells) = edit {
         if cells.blocks.len() != count { return Err(invalid) }
         return replace_grid(frame, table, rows, cols, cells.blocks, frame.selection)
@@ -38,7 +38,7 @@ fn edit_grid(frame: EditFrame, table: Block, rows: i64, cols: i64, edit: TableEd
         TableEdit.DeleteColumn(col) => resize_grid(frame, table, rows, cols, false, col, None),
         TableEdit.SetCell(row, col, content) => {
             if row < 0 || row >= rows || col < 0 || col >= cols { return Err(invalid) }
-            let cell = table.child(row * cols + col) orelse { return Err(invalid) }
+            let cell = table.child(row * cols + col) ?? { return Err(invalid) }
             let range = TextRange { start: 0, end: cell.inline().byte_len() }
             let selection = map_text_replacement(frame.selection, cell.id(), range, content.byte_len())
             let result = try replace_block(frame, cell, cell.with_inline(content), selection)
@@ -51,9 +51,9 @@ fn edit_grid(frame: EditFrame, table: Block, rows: i64, cols: i64, edit: TableEd
 fn replace_grid(frame: EditFrame, table: Block, rows: i64, cols: i64, cells: Vec[Block],
     selection: Option[Selection]) -> Result[StepOutcome, EngineErr] {
     let invalid = EngineErr.InvalidStructure(table.id())
-    let sized = table.with_kind(BlockKind.Table(rows, cols)) orelse { return Err(invalid) }
-    let replacement = with_children(sized, cells) orelse { return Err(invalid) }
-    let document = frame.document.replace_block(replacement) orelse { return Err(invalid) }
+    let sized = table.with_kind(BlockKind.Table(rows, cols)) ?? { return Err(invalid) }
+    let replacement = with_children(sized, cells) ?? { return Err(invalid) }
+    let document = frame.document.replace_block(replacement) ?? { return Err(invalid) }
     // A node or text selection can refer to a removed cell or descendant.
     let selection: Option[Selection] = match validate_selection(document, selection) {
         Ok(_) => selection,
@@ -76,7 +76,7 @@ fn resize_grid(frame: EditFrame, table: Block, rows: i64, cols: i64, row_axis: b
     let next_size = if inserting { axis_size + 1 } else { axis_size - 1 }
     let next_rows = if row_axis { next_size } else { rows }
     let next_cols = if row_axis { cols } else { next_size }
-    let count = cell_count(next_rows, next_cols) orelse { return Err(invalid) }
+    let count = cell_count(next_rows, next_cols) ?? { return Err(invalid) }
 
     let cells = Vec[Block].with_capacity(count)
     defer cells.destroy()
@@ -89,7 +89,7 @@ fn resize_grid(frame: EditFrame, table: Block, rows: i64, cols: i64, row_axis: b
         let mut old_axis = axis
         if let Some(inserted) = added {
             if axis == offset {
-                let cell = inserted.blocks.get(cross) orelse { return Err(invalid) }
+                let cell = inserted.blocks.get(cross) ?? { return Err(invalid) }
                 cells.push(cell)
                 index += 1
                 continue
@@ -99,7 +99,7 @@ fn resize_grid(frame: EditFrame, table: Block, rows: i64, cols: i64, row_axis: b
             old_axis += 1
         }
         let old_index = if row_axis { old_axis * cols + col } else { row * cols + old_axis }
-        let cell = table.child(old_index) orelse { return Err(invalid) }
+        let cell = table.child(old_index) ?? { return Err(invalid) }
         cells.push(cell)
         index += 1
     }

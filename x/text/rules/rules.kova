@@ -36,7 +36,7 @@ impl TextEdit {
         }
         let prefix = byte_slice_raw(text, 0, start)
         let suffix = byte_slice_raw(text, end, byte_len(text))
-        return Some(prefix ++ self.replacement ++ suffix)
+        return Some(prefix + self.replacement + suffix)
     }
 
     pub fn inverse(self) -> TextEdit {
@@ -217,7 +217,7 @@ pub fn markdown_task_input(text: String, caret: i64) -> Option[RuleAction] {
         return None
     }
     let start = line_start(text, caret)
-    let kind = task_kind(byte_slice_raw(text, start, caret)) orelse { return None }
+    let kind = task_kind(byte_slice_raw(text, start, caret)) ?? { return None }
     return Some(markdown_action(text, kind, start, caret, caret, caret))
 }
 
@@ -356,7 +356,7 @@ fn link_input(text: String, line: i64, caret: i64) -> Option[RuleAction] {
     if byte_at(text, caret - 1) != 41 || escaped(text, line, caret - 1) {
         return None
     }
-    let url_open = matching_open(text, line, caret - 1, 40, 41) orelse { return None }
+    let url_open = matching_open(text, line, caret - 1, 40, 41) ?? { return None }
     let label_close = url_open - 1
     if label_close <= line || byte_at(
         text,
@@ -365,7 +365,7 @@ fn link_input(text: String, line: i64, caret: i64) -> Option[RuleAction] {
     url_open + 1 == caret - 1 {
         return None
     }
-    let label_open = matching_open(text, line, label_close, 91, 93) orelse { return None }
+    let label_open = matching_open(text, line, label_close, 91, 93) ?? { return None }
     if label_open + 1 == label_close ||
     (label_open > line && byte_at(
         text,

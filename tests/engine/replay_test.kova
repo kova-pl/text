@@ -217,10 +217,14 @@ fn verify_history_contents() {
     assert_msg(!left_redo.checkpoint().equals(right_redo.checkpoint()), "checkpoint includes redo history contents")
 }
 
-test "direct and stepwise replay agree under a seekable clock" { verify_replay() }
-test "replay rejects missing entries, wrong timestamps and divergent checkpoints" { verify_replay_rejections() }
-test "replay checks document equality even when its hash collides" { verify_collision() }
-test "replay checkpoints include persistent history contents" { verify_history_contents() }
+@test("direct and stepwise replay agree under a seekable clock")
+fn __test_tests_engine_replay_test_0_1() -> void { verify_replay() }
+@test("replay rejects missing entries, wrong timestamps and divergent checkpoints")
+fn __test_tests_engine_replay_test_0_2() -> void { verify_replay_rejections() }
+@test("replay checks document equality even when its hash collides")
+fn __test_tests_engine_replay_test_0_3() -> void { verify_collision() }
+@test("replay checkpoints include persistent history contents")
+fn __test_tests_engine_replay_test_0_4() -> void { verify_history_contents() }
 
 fn main() {
     verify_replay()

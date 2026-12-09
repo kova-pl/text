@@ -33,7 +33,7 @@ impl BlockIndex {
     fn empty() -> BlockIndex { return BlockIndex { storage: None, digest: FNV_OFFSET } }
 
     fn read(self) -> Option[BlockIndexNode] {
-        let storage = self.storage orelse { return None }
+        let storage = self.storage ?? { return None }
         return storage.get(0)
     }
 
@@ -78,7 +78,7 @@ impl BlockIndex {
     }
 
     fn put(self, entry: IndexedBlock, bit: u64) -> BlockIndex {
-        let node = self.read() orelse { return BlockIndex.leaf(entry) }
+        let node = self.read() ?? { return BlockIndex.leaf(entry) }
         let id = entry.block.id()
         return match node {
             BlockIndexNode.Leaf(previous) => {
@@ -106,7 +106,7 @@ impl BlockIndex {
     }
 
     fn remove(self, id: NodeId, bit: u64) -> BlockIndex {
-        let node = self.read() orelse { return self }
+        let node = self.read() ?? { return self }
         return match node {
             BlockIndexNode.Leaf(entry) => {
                 if entry.block.id().equals(id) { BlockIndex.empty() } else { self }

@@ -224,13 +224,20 @@ fn verify_destroyed_transaction_replay() {
     assert_msg(reconstructed.document().equals(edited.document()), "destroyed caller does not free logged steps")
 }
 
-test "apply equals preview and round-trips a mixed transaction with notation and table edits" { verify_mixed_transaction_history() }
-test "coalescing honors group, source identity, window and the last edit timestamp" { verify_coalescing() }
-test "history capacity evicts the oldest group and new edits open a branch" { verify_capacity_and_branching() }
-test "selection-only intents break groups and failures preserve the source state" { verify_selection_and_failed_intents() }
-test "selection-only applies release unretained inverse vectors" { verify_unretained_inverses() }
-test "temporary transactions are released on success and failure" { verify_temporary_transactions() }
-test "transaction_destroy_preserves_intent_replay" { verify_destroyed_transaction_replay() }
+@test("apply equals preview and round-trips a mixed transaction with notation and table edits")
+fn __test_tests_engine_history_test_0_1() -> void { verify_mixed_transaction_history() }
+@test("coalescing honors group, source identity, window and the last edit timestamp")
+fn __test_tests_engine_history_test_0_2() -> void { verify_coalescing() }
+@test("history capacity evicts the oldest group and new edits open a branch")
+fn __test_tests_engine_history_test_0_3() -> void { verify_capacity_and_branching() }
+@test("selection-only intents break groups and failures preserve the source state")
+fn __test_tests_engine_history_test_0_4() -> void { verify_selection_and_failed_intents() }
+@test("selection-only applies release unretained inverse vectors")
+fn __test_tests_engine_history_test_0_5() -> void { verify_unretained_inverses() }
+@test("temporary transactions are released on success and failure")
+fn __test_tests_engine_history_test_0_6() -> void { verify_temporary_transactions() }
+@test("transaction_destroy_preserves_intent_replay")
+fn __test_tests_engine_history_test_0_7() -> void { verify_destroyed_transaction_replay() }
 
 fn main() {
     verify_mixed_transaction_history()

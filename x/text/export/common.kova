@@ -24,7 +24,7 @@ pub fn frontmatter_block(id: NodeId, yaml: String) -> Block {
 pub fn frontmatter_text(document: Document) -> Option[String] {
     let mut index = 0
     while index < document.root_count() {
-        let block = document.root(index) orelse { return None }
+        let block = document.root(index) ?? { return None }
         if is_frontmatter_block(block) { return Some(block.inline().text()) }
         index += 1
     }
@@ -35,22 +35,22 @@ pub fn document_with_frontmatter(document: Document, yaml: String) -> Document {
     if !is_valid_utf8(yaml) { return document }
     let mut index = 0
     while index < document.root_count() {
-        let block = document.root(index) orelse { break }
+        let block = document.root(index) ?? { break }
         if is_frontmatter_block(block) {
-            return document.replace_block(frontmatter_block(block.id(), yaml)) orelse document
+            return document.replace_block(frontmatter_block(block.id(), yaml)) ?? document
         }
         index += 1
     }
     let raw = next_node_raw(document)
     if raw == 0 { return document }
-    return document.insert_root(0, frontmatter_block(NodeId.create(raw), yaml)) orelse document
+    return document.insert_root(0, frontmatter_block(NodeId.create(raw), yaml)) ?? document
 }
 
 fn next_node_raw(document: Document) -> u64 {
     let mut maximum: u64 = 0
     let mut index = 0
     while index < document.root_count() {
-        let root = document.root(index) orelse { return 0 }
+        let root = document.root(index) ?? { return 0 }
         maximum = maximum_node_raw(root, maximum)
         index += 1
     }
@@ -61,7 +61,7 @@ fn maximum_node_raw(block: Block, current: u64) -> u64 {
     let mut maximum = if block.id().raw > current { block.id().raw } else { current }
     let mut index = 0
     while index < block.child_count() {
-        let child = block.child(index) orelse { break }
+        let child = block.child(index) ?? { break }
         maximum = maximum_node_raw(child, maximum)
         index += 1
     }
@@ -69,7 +69,7 @@ fn maximum_node_raw(block: Block, current: u64) -> u64 {
 }
 
 fn plain_content(text: String) -> InlineContent {
-    return InlineContent.plain(text) orelse InlineContent.empty()
+    return InlineContent.plain(text) ?? InlineContent.empty()
 }
 
 fn at_byte(text: String, index: i64) -> i64 {
@@ -148,7 +148,7 @@ fn join_range(parts: Vec[String], separator: String, start: i64, end: i64) -> St
     if start == end { return "" }
     if end == start + 1 { return parts[start] }
     let middle = start + (end - start) / 2
-    return join_range(parts, separator, start, middle) ++ separator ++ join_range(parts, separator, middle, end)
+    return join_range(parts, separator, start, middle) + separator + join_range(parts, separator, middle, end)
 }
 
 fn split_lines(text: String) -> Vec[String] {
@@ -192,7 +192,7 @@ impl[T] AstSlice[T] {
         let data_offset = ((2 * word + alignment - 1) / alignment) * alignment
         let layout = Layout.of(data_offset + items.len() * sizeof[T](), if alignment > word { alignment } else { word })
         let mut allocator = SystemAllocator.create()
-        let address = allocator.alloc(layout) catch |_| { 0 }
+        let address = allocator.alloc(layout) catch { 0 }
         assert_msg(address != 0, "cannot allocate AST input slice")
         let data = address + data_offset
         unsafe {
@@ -219,7 +219,7 @@ fn from_roots(roots: Vec[Block]) -> Document {
     if roots.is_empty() { return Document.empty() }
     let input = AstSlice[Block].copy(roots)
     defer input.destroy()
-    return Document.create(input.view()) orelse Document.empty()
+    return Document.create(input.view()) ?? Document.empty()
 }
 
 fn with_children(block: Block, children: Vec[Block]) -> Block {
@@ -237,7 +237,7 @@ fn table_cell(table: Block, columns: i64, row: i64, column: i64) -> Option[Block
 }
 
 fn cell_inline(table: Block, columns: i64, row: i64, column: i64) -> InlineContent {
-    let cell = table_cell(table, columns, row, column) orelse { return InlineContent.empty() }
+    let cell = table_cell(table, columns, row, column) ?? { return InlineContent.empty() }
     return cell.inline()
 }
 
@@ -248,7 +248,7 @@ fn task_item(item: Block, fallback: bool) -> (bool, InlineContent) {
     let text = content.text()
     let checked = token_at(text, 0, "[x] ") || token_at(text, 0, "[X] ")
     if checked || token_at(text, 0, "[ ] ") {
-        let (_, body) = content.split_at_byte(4) orelse { return (fallback, content) }
+        let (_, body) = content.split_at_byte(4) ?? { return (fallback, content) }
         return (checked, body)
     }
     return (fallback, content)

@@ -81,13 +81,13 @@ impl HistoryEntry {
 
     // A coalesced group executes its transactions from newest to oldest.
     pub fn first_inverse(self) -> Option[Transaction] {
-        let node = self.inverses.head() orelse { return None }
+        let node = self.inverses.head() ?? { return None }
         return Some(node.tx)
     }
 }
 
 fn intent_group(entry: Option[HistoryEntry]) -> Option[IntentGroup] {
-    let group = entry orelse { return None }
+    let group = entry ?? { return None }
     return Some(IntentGroup {
         source: group.source, group: group.group, first_timestamp_ms: group.first_timestamp_ms,
         last_timestamp_ms: group.last_timestamp_ms, transaction_count: group.transaction_count(),
@@ -343,7 +343,7 @@ impl HistorySteps {
     fn empty() -> HistorySteps { return HistorySteps { storage: None, count: 0 } }
 
     fn head(self) -> Option[HistoryStep] {
-        let storage = self.storage orelse { return None }
+        let storage = self.storage ?? { return None }
         return storage.first()
     }
 
@@ -456,7 +456,7 @@ fn travel_history(state: EngineState, source: UndoSource, timestamp_ms: u64, bac
     let seq = try next_intent(state, timestamp_ms)
     let from = if backwards { state.undo_stack } else { state.redo_stack }
     let opposite = if backwards { state.redo_stack } else { state.undo_stack }
-    let entry = from.last() orelse { return Err(if backwards { EngineErr.NoUndo } else { EngineErr.NoRedo }) }
+    let entry = from.last() ?? { return Err(if backwards { EngineErr.NoUndo } else { EngineErr.NoRedo }) }
     let mut frame = state.frame
     let mut remaining = entry.inverses
     let mut reversed = HistorySteps.empty()

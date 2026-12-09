@@ -126,13 +126,13 @@ fn dispatch_markdown(draft: TypingDraft) -> Result[TypingDraft, EngineErr] {
             action = Some(task)
         }
     }
-    let action = action orelse { return Ok(draft) }
+    let action = action ?? { return Ok(draft) }
     defer action.ghosts.destroy()
 
     if let Some(mark) = markdown_mark(action.kind) {
         return rewrite_markdown_mark(draft, action, mark)
     }
-    let target = markdown_kind(action.kind) orelse { return Ok(draft) }
+    let target = markdown_kind(action.kind) ?? { return Ok(draft) }
     if kind != BlockKind.Paragraph && !(kind == BlockKind.BulletList && is_task_kind(target)) {
         return Ok(draft)
     }
@@ -140,7 +140,7 @@ fn dispatch_markdown(draft: TypingDraft) -> Result[TypingDraft, EngineErr] {
     // Block shorthands apply at the beginning of the AST block.
     if prefix != "" && prefix != " " && prefix != "  " && prefix != "   " { return Ok(draft) }
     let next = try rewrite_text(draft, action.edit, InlineContent.empty(), action.caret)
-    let block = next.block.with_kind(target) orelse { return Err(EngineErr.InvalidStructure(next.block.id())) }
+    let block = next.block.with_kind(target) ?? { return Err(EngineErr.InvalidStructure(next.block.id())) }
     return Ok(TypingDraft {
         block: block, caret: next.caret, ghosts: next.ghosts.append(block.id(), action.ghosts),
     })
@@ -161,7 +161,7 @@ fn markdown_kind(kind: RuleKind) -> Option[BlockKind] {
 }
 
 fn ordered_start(raw: String) -> i64 {
-    return parse_i64(raw) orelse { return 1 }
+    return parse_i64(raw) ?? { return 1 }
 }
 
 fn is_task_kind(kind: BlockKind) -> bool {
@@ -185,7 +185,7 @@ fn markdown_mark(kind: RuleKind) -> Option[Mark] {
 
 fn rewrite_markdown_mark(draft: TypingDraft, action: RuleAction, mark: Mark) -> Result[TypingDraft, EngineErr] {
     let id = draft.block.id()
-    let opening = action.ghosts.first() orelse { return Err(EngineErr.StaleTextEdit(id, action.edit.range)) }
+    let opening = action.ghosts.first() ?? { return Err(EngineErr.StaleTextEdit(id, action.edit.range)) }
     let start = action.edit.range.start + opening.marker.len
     let body_range = TextRange { start: start, end: start + action.edit.replacement.len }
     let (_, body, _) = try split_range(draft.block, body_range)

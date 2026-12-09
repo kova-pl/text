@@ -36,8 +36,8 @@ fn open_db(path: String, access: StoreAccess) -> Result[SqliteDb, StoreErr] {
 }
 
 fn rollback(db: SqliteDb) -> void {
-    let autocommit = db.autocommit() catch |_| { return }
-    if !autocommit { db.rollback() catch |_| {} }
+    let autocommit = db.autocommit() catch { return }
+    if !autocommit { db.rollback() catch {} }
 }
 
 fn values(items: []SqliteValue) -> Vec[SqliteValue] {
@@ -67,12 +67,12 @@ fn scalar(db: SqliteDb, sql: String) -> Result[i64, StoreErr] {
 }
 
 fn integer(rows: SqliteRows, row: i64, col: i64) -> Result[i64, StoreErr] {
-    let value = rows.get_i64(row, col) orelse { return Err(StoreErr.Corrupt("missing integer column")) }
+    let value = rows.get_i64(row, col) ?? { return Err(StoreErr.Corrupt("missing integer column")) }
     return Ok(value)
 }
 
 fn stored_text(rows: SqliteRows, row: i64, col: i64) -> Result[String, StoreErr] {
-    let value = rows.get_str(row, col) orelse { return Err(StoreErr.Corrupt("missing text column")) }
+    let value = rows.get_str(row, col) ?? { return Err(StoreErr.Corrupt("missing text column")) }
     if !valid_text(value) { return Err(StoreErr.Corrupt("invalid text column")) }
-    return Ok(value ++ "")
+    return Ok(value + "")
 }

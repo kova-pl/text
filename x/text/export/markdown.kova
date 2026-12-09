@@ -87,7 +87,7 @@ fn list_marker(line: String) -> Option[ListMarker] {
         while ascii_digit(at_byte(line, marker_end)) && marker_end - indent < 9 { marker_end += 1 }
         let punctuation = at_byte(line, marker_end)
         if punctuation != 46 && punctuation != 41 { return None }
-        let start = parse_i64(raw_slice(line, indent, marker_end)) orelse { return None }
+        let start = parse_i64(raw_slice(line, indent, marker_end)) ?? { return None }
         kind = BlockKind.OrderedList(start)
         marker_end += 1
     } else if byte != 45 && byte != 43 && byte != 42 { return None }
@@ -145,7 +145,7 @@ fn table_parts(text: String) -> Option[Vec[String]] {
         let count = offset - slash
         if count % 2 == 1 {
             parts.push(raw_slice(line, start, slash))
-            parts.push(repeat("\\", count / 2) ++ "|")
+            parts.push(repeat("\\", count / 2) + "|")
         } else {
             has_pipe = true
             trailing_pipe = offset + 1 == line.len
@@ -170,9 +170,9 @@ fn table_parts(text: String) -> Option[Vec[String]] {
 }
 
 fn table_width(header: String, delimiter: String) -> i64 {
-    let head = table_parts(header) orelse { return 0 }
+    let head = table_parts(header) ?? { return 0 }
     defer head.destroy()
-    let separators = table_parts(delimiter) orelse {
+    let separators = table_parts(delimiter) ?? {
         return if head.len() == 1 && table_separator(trim_horizontal(delimiter)) { 1 } else { 0 }
     }
     defer separators.destroy()
@@ -213,7 +213,7 @@ impl MarkdownParser {
     fn append_cells(mut self, row: Vec[String], columns: i64, cells: Vec[Block]) -> void {
         let mut column = 0
         while column < columns {
-            let body = row.get(column) orelse ""
+            let body = row.get(column) ?? ""
             cells.push(Block.leaf(self.ids.allocate(), BlockKind.Paragraph, parse_markdown_inline(body)))
             column += 1
         }
@@ -223,7 +223,7 @@ impl MarkdownParser {
         let cells = Vec[Block].create()
         defer cells.destroy()
         let id = self.ids.allocate()
-        let header = table_parts(lines[start]) orelse { Vec[String].create() }
+        let header = table_parts(lines[start]) ?? { Vec[String].create() }
         defer header.destroy()
         self.append_cells(header, columns, cells)
         self.cell_budget -= columns
@@ -231,7 +231,7 @@ impl MarkdownParser {
         while end < lines.len() && self.cell_budget >= columns {
             let line = trim_horizontal(lines[end])
             if line == "" || starts_block(lines[end], line) { break }
-            let row = table_parts(line) orelse { break }
+            let row = table_parts(line) ?? { break }
             self.append_cells(row, columns, cells)
             row.destroy()
             self.cell_budget -= columns
@@ -248,7 +248,7 @@ impl MarkdownParser {
         let mut end = start
         while end < lines.len() {
             if is_thematic_break(trim_horizontal(lines[end])) { break }
-            let marker = list_marker(lines[end]) orelse { break }
+            let marker = list_marker(lines[end]) ?? { break }
             if !same_list_kind(marker.kind, kind) { break }
             let item_id = self.ids.allocate()
             let continuations = Vec[String].create()
@@ -277,7 +277,7 @@ impl MarkdownParser {
             let mut next = end
             while next < lines.len() && trim_horizontal(lines[next]) == "" { next += 1 }
             if next == lines.len() || is_thematic_break(trim_horizontal(lines[next])) { break }
-            let following = list_marker(lines[next]) orelse { break }
+            let following = list_marker(lines[next]) ?? { break }
             if !same_list_kind(following.kind, kind) { break }
             end = next
         }
@@ -294,7 +294,7 @@ impl MarkdownParser {
         let mut title = InlineContent.empty()
         while end < lines.len() {
             let line = lines[end]
-            let body_at = quote_body_start(line) orelse { break }
+            let body_at = quote_body_start(line) ?? { break }
             let body = raw_slice(line, body_at, line.len)
             if end == start && token_at(body, 0, "[!") {
                 let mut marker_end = 2
@@ -304,7 +304,7 @@ impl MarkdownParser {
                     let label = raw_slice(body, 2, marker_end)
                     let suffix = trim_horizontal(raw_slice(body, marker_end + 1, body.len))
                     let heading = if label == "NOTE" { suffix }
-                        else if suffix == "" { label } else { label ++ " " ++ suffix }
+                        else if suffix == "" { label } else { label + " " + suffix }
                     title = parse_markdown_inline(heading)
                     end += 1
                     continue
@@ -354,7 +354,7 @@ impl MarkdownParser {
         if let Some(fence) = fence_open(line) {
             let mut end = next
             while end < lines.len() && !fence_close(trim_horizontal(lines[end]), fence) { end += 1 }
-            let language = if fence.language == FRONTMATTER_LANGUAGE { "\\" ++ fence.language } else { fence.language }
+            let language = if fence.language == FRONTMATTER_LANGUAGE { "\\" + fence.language } else { fence.language }
             let block = Block.leaf(self.ids.allocate(), BlockKind.CodeFence(language),
                 plain_content(lines_between(lines, next, end)))
             return (block, if end < lines.len() { end + 1 } else { end })
@@ -376,7 +376,7 @@ impl MarkdownParser {
             if let Some(resource) = markdown_resource(line, 1) {
                 if resource.end == line.len {
                     let alt = decode_markdown_text(raw_slice(line, resource.label_start, resource.label_end))
-                    let caption_line = lines.get(next) orelse ""
+                    let caption_line = lines.get(next) ?? ""
                     if token_at(caption_line, 0, ": ") {
                         let caption = decode_markdown_text(trim_horizontal(raw_slice(caption_line, 2, caption_line.len)))
                         return (Block.leaf(self.ids.allocate(), BlockKind.Figure(resource.destination, caption),
@@ -419,7 +419,7 @@ pub fn import_markdown(source: String) -> Document {
     let mut start = 0
     let roots = Vec[Block].create()
     defer roots.destroy()
-    if (lines.get(0) orelse "") == "---" {
+    if (lines.get(0) ?? "") == "---" {
         let mut end = 1
         while end < lines.len() && lines[end] != "---" && lines[end] != "..." { end += 1 }
         if end < lines.len() {
@@ -438,7 +438,7 @@ fn render_markdown_children(block: Block) -> String {
     defer parts.destroy()
     let mut index = 0
     while index < block.child_count() {
-        let child = block.child(index) orelse { break }
+        let child = block.child(index) ?? { break }
         let rendered = render_markdown_block(child)
         if rendered != "" { parts.push(rendered) }
         index += 1
@@ -451,7 +451,7 @@ fn render_markdown_body_and_children(block: Block, body: String) -> String {
     let children = render_markdown_children(block)
     if body == "" { return children }
     if children == "" { return body }
-    return body ++ "\n\n" ++ children
+    return body + "\n\n" + children
 }
 
 fn prefix_lines(text: String, prefix: String, empty_prefix: String) -> String {
@@ -461,7 +461,7 @@ fn prefix_lines(text: String, prefix: String, empty_prefix: String) -> String {
     let mut index = 0
     while index < lines.len() {
         let line = lines[index]
-        lines.set(index, if line == "" { empty_prefix } else { prefix ++ line })
+        lines.set(index, if line == "" { empty_prefix } else { prefix + line })
         index += 1
     }
     // A final empty line can carry significant fenced code whitespace.
@@ -475,12 +475,12 @@ fn render_markdown_list(block: Block, kind: BlockKind) -> String {
     let count = block.child_count()
     let mut index = 0
     while index < count || (index == 0 && count == 0) {
-        let item = if count == 0 { block } else { block.child(index) orelse { break } }
+        let item = if count == 0 { block } else { block.child(index) ?? { break } }
         let marker = match kind {
             BlockKind.OrderedList(start) => {
                 let number = start as u64 + index as u64
                 // Markdown limits markers to nine digits and ignores continuation numbers.
-                fmt_u64(if start <= 999999999 && number > 999999999 { 1 } else { number }) ++ ". "
+                fmt_u64(if start <= 999999999 && number > 999999999 { 1 } else { number }) + ". "
             },
             _ => "- ",
         }
@@ -493,9 +493,9 @@ fn render_markdown_list(block: Block, kind: BlockKind) -> String {
         }
         let children = render_markdown_children(item)
         let continuation = if children == "" { "" } else {
-            "\n\n" ++ prefix_lines(children, repeat(" ", marker.len), "")
+            "\n\n" + prefix_lines(children, repeat(" ", marker.len), "")
         }
-        items.push(marker ++ task ++ render_markdown_inline(body, false) ++ continuation)
+        items.push(marker + task + render_markdown_inline(body, false) + continuation)
         index += 1
     }
     return join_text(items, "\n")
@@ -516,9 +516,9 @@ fn render_markdown_table(table: Block, rows: i64, columns: i64) -> String {
             cells.push(render_markdown_inline(cell_inline(table, columns, row, column), true))
             column += 1
         }
-        lines.push("| " ++ join_text(cells, " | ") ++ " |")
+        lines.push("| " + join_text(cells, " | ") + " |")
         cells.clear()
-        if row == 0 { lines.push("|" ++ repeat(" --- |", columns)) }
+        if row == 0 { lines.push("|" + repeat(" --- |", columns)) }
         row += 1
     }
     return join_text(lines, "\n")
@@ -529,7 +529,7 @@ fn render_markdown_block(block: Block) -> String {
     let kind = block.kind()
     return match kind {
         BlockKind.Heading(level) =>
-            render_markdown_body_and_children(block, repeat("#", level) ++ " " ++ render_markdown_inline(inline, false)),
+            render_markdown_body_and_children(block, repeat("#", level) + " " + render_markdown_inline(inline, false)),
         BlockKind.CodeFence(language) => {
             let text = inline.text()
             let tilde = longest_run(language, 96) > 0
@@ -538,8 +538,8 @@ fn render_markdown_block(block: Block) -> String {
             let marker = repeat(if tilde { "~" } else { "`" }, if run < 3 { 3 } else { run + 1 })
             let info = markdown_escape(repair_utf8(trim_horizontal(language)), true)
             let gap = if at_byte(info, 0) == byte { " " } else { "" }
-            let fenced = marker ++ gap ++ info ++ "\n" ++
-                if text == "" { marker } else { text ++ "\n" ++ marker }
+            let fenced = marker + gap + info + "\n" +
+                if text == "" { marker } else { text + "\n" + marker }
             render_markdown_body_and_children(block, fenced)
         },
         BlockKind.MathBlock => {
@@ -552,7 +552,7 @@ fn render_markdown_block(block: Block) -> String {
                 if run >= width { width = run + 1 }
             }
             let marker = repeat("$", width)
-            marker ++ "\n" ++ if text == "" { marker } else { text ++ "\n" ++ marker }
+            marker + "\n" + if text == "" { marker } else { text + "\n" + marker }
         },
         BlockKind.Quote => {
             let contents = render_markdown_body_and_children(block, render_markdown_inline(inline, false))
@@ -561,8 +561,8 @@ fn render_markdown_block(block: Block) -> String {
         BlockKind.Callout => {
             let title = render_markdown_inline(inline, false)
             let children = render_markdown_children(block)
-            "> [!NOTE]" ++ (if title == "" { "" } else { " " ++ title }) ++
-                (if children == "" { "" } else { "\n" ++ prefix_lines(children, "> ", ">") })
+            "> [!NOTE]" + (if title == "" { "" } else { " " + title }) +
+                (if children == "" { "" } else { "\n" + prefix_lines(children, "> ", ">") })
         },
         BlockKind.BulletList => render_markdown_list(block, kind),
         BlockKind.OrderedList(_) => render_markdown_list(block, kind),
@@ -572,8 +572,8 @@ fn render_markdown_block(block: Block) -> String {
         BlockKind.Figure(source, caption) => {
             let alt = inline.text()
             let label = if alt == "" { caption } else { alt }
-            let image = "![" ++ markdown_escape(repair_utf8(label), false) ++ "](" ++ markdown_destination(source) ++ ")"
-            if alt == "" { image } else { image ++ "\n: " ++ markdown_escape(repair_utf8(caption), false) }
+            let image = "![" + markdown_escape(repair_utf8(label), false) + "](" + markdown_destination(source) + ")"
+            if alt == "" { image } else { image + "\n: " + markdown_escape(repair_utf8(caption), false) }
         },
         BlockKind.Paragraph => {
             let rendered = render_markdown_inline(inline, false)
@@ -581,11 +581,11 @@ fn render_markdown_block(block: Block) -> String {
             // Prevent plain, block-leading punctuation from becoming markup.
             let body = if marker == 62 || ((marker == 45 || marker == 43) &&
                 (list_marker(rendered) != None || is_thematic_break(rendered))) {
-                "\\" ++ rendered
+                "\\" + rendered
             } else if ascii_digit(marker) && list_marker(rendered) != None {
                 let mut end = 1
                 while ascii_digit(at_byte(rendered, end)) { end += 1 }
-                raw_slice(rendered, 0, end) ++ "\\" ++ raw_slice(rendered, end, rendered.len)
+                raw_slice(rendered, 0, end) + "\\" + raw_slice(rendered, end, rendered.len)
             } else { rendered }
             // Markdown paragraphs and headings serialize children as following
             // blocks within their enclosing quote, list item, or document.
@@ -599,11 +599,11 @@ pub fn export_markdown(document: Document) -> String {
     let parts = Vec[String].create()
     defer parts.destroy()
     if let Some(yaml) = frontmatter_text(document) {
-        parts.push(if yaml == "" { "---\n---" } else { "---\n" ++ yaml ++ "\n---" })
+        parts.push(if yaml == "" { "---\n---" } else { "---\n" + yaml + "\n---" })
     }
     let mut index = 0
     while index < document.root_count() {
-        let block = document.root(index) orelse { break }
+        let block = document.root(index) ?? { break }
         if !is_frontmatter_block(block) {
             let rendered = render_markdown_block(block)
             if rendered != "" { parts.push(rendered) }
@@ -611,5 +611,5 @@ pub fn export_markdown(document: Document) -> String {
         index += 1
     }
     if parts.is_empty() { return "" }
-    return join_text(parts, "\n\n") ++ "\n"
+    return join_text(parts, "\n\n") + "\n"
 }

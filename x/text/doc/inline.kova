@@ -90,7 +90,7 @@ fn join_fragments(parts: Vec[String], start: i64, end: i64) -> String {
     if count == 0 { return "" }
     if count == 1 { return parts[start] }
     let middle = start + count / 2
-    return join_fragments(parts, start, middle) ++ join_fragments(parts, middle, end)
+    return join_fragments(parts, start, middle) + join_fragments(parts, middle, end)
 }
 
 // A sequence owns its span storage. Empty spans are dropped and adjacent
@@ -183,7 +183,7 @@ impl InlineContent {
         let right = other.spans[0]
         let mut index = 0
         if left.marks().equals(right.marks()) {
-            spans.set(spans.len() - 1, InlineSpan.from_valid_utf8(left.text() ++ right.text(), left.marks()))
+            spans.set(spans.len() - 1, InlineSpan.from_valid_utf8(left.text() + right.text(), left.marks()))
             index = 1
         }
         while index < other.span_count() {
@@ -200,7 +200,7 @@ impl InlineContent {
         let mut units = 0
         for span in self.spans {
             if remaining < span.byte_len() {
-                let local = utf8_to_utf16_offset(span.text(), remaining) orelse { return None }
+                let local = utf8_to_utf16_offset(span.text(), remaining) ?? { return None }
                 return Some(units + local)
             }
             remaining -= span.byte_len()
@@ -215,7 +215,7 @@ impl InlineContent {
         let mut bytes = 0
         for span in self.spans {
             if remaining < span.utf16_len() {
-                let local = utf16_to_utf8_offset(span.text(), remaining) orelse { return None }
+                let local = utf16_to_utf8_offset(span.text(), remaining) ?? { return None }
                 return Some(bytes + local)
             }
             remaining -= span.utf16_len()
@@ -255,7 +255,7 @@ impl InlineContent {
     }
 
     pub fn split_at_utf16(self, offset: i64) -> Option[(InlineContent, InlineContent)] {
-        let bytes = self.utf16_to_byte(offset) orelse { return None }
+        let bytes = self.utf16_to_byte(offset) ?? { return None }
         return self.split_at_byte(bytes)
     }
 }

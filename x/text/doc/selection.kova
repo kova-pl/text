@@ -16,13 +16,13 @@ impl TextPosition {
     }
 
     pub fn from_utf16(document: Document, block_id: NodeId, offset: i64) -> Option[TextPosition] {
-        let block = document.block(block_id) orelse { return None }
-        let bytes = block.inline().utf16_to_byte(offset) orelse { return None }
+        let block = document.block(block_id) ?? { return None }
+        let bytes = block.inline().utf16_to_byte(offset) ?? { return None }
         return Some(TextPosition.create(block_id, bytes))
     }
 
     pub fn utf16_offset(self, document: Document) -> Option[i64] {
-        let block = document.block(self.block_id) orelse { return None }
+        let block = document.block(self.block_id) ?? { return None }
         return block.inline().byte_to_utf16(self.byte_offset)
     }
 }
@@ -42,7 +42,7 @@ impl Selection {
         return match self {
             Selection.Text(anchor, focus) => normalize_text(document, anchor, focus),
             Selection.Node(id) => {
-                let _ = document.block(id) orelse { return None }
+                let _ = document.block(id) ?? { return None }
                 Some(self)
             },
             Selection.CellGrid(table, r0, c0, r1, c1) => normalize_cells(document, table, r0, c0, r1, c1),
@@ -51,19 +51,19 @@ impl Selection {
 }
 
 fn normalize_text(document: Document, anchor: TextPosition, focus: TextPosition) -> Option[Selection] {
-    let _ = anchor.utf16_offset(document) orelse { return None }
-    let _ = focus.utf16_offset(document) orelse { return None }
+    let _ = anchor.utf16_offset(document) ?? { return None }
+    let _ = focus.utf16_offset(document) ?? { return None }
     let reversed = if anchor.block_id.equals(focus.block_id) {
         anchor.byte_offset > focus.byte_offset
     } else {
-        let order = compare_block_order(document, anchor.block_id, focus.block_id) orelse { return None }
+        let order = compare_block_order(document, anchor.block_id, focus.block_id) ?? { return None }
         order > 0
     }
     return if reversed { Some(Selection.Text(focus, anchor)) } else { Some(Selection.Text(anchor, focus)) }
 }
 
 fn normalize_cells(document: Document, table: NodeId, r0: i64, c0: i64, r1: i64, c1: i64) -> Option[Selection] {
-    let block = document.block(table) orelse { return None }
+    let block = document.block(table) ?? { return None }
     return match block.kind() {
         BlockKind.Table(rows, cols) => {
             if r0 < 0 || r1 < 0 || c0 < 0 || c1 < 0 ||
@@ -83,7 +83,7 @@ fn normalize_cells(document: Document, table: NodeId, r0: i64, c0: i64, r1: i64,
 fn collect_ancestors(document: Document, id: NodeId, path: Vec[NodeId]) -> bool {
     let mut current = id
     while !current.is_nil() {
-        let parent = document.parent_id(current) orelse { return false }
+        let parent = document.parent_id(current) ?? { return false }
         path.push(current)
         current = parent
     }
@@ -113,7 +113,7 @@ fn compare_block_order(document: Document, left: NodeId, right: NodeId) -> Optio
     let siblings = if common.is_nil() {
         document.roots
     } else {
-        let parent = document.block(common) orelse { return None }
+        let parent = document.block(common) ?? { return None }
         parent.children.ids
     }
     for sibling in siblings {

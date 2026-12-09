@@ -83,7 +83,7 @@ impl WordContext {
 
     fn advance(self, kind: i64) -> WordContext {
         if word_ignored(kind) {
-            return WordContext {..self, raw: kind }
+            return WordContext { raw: kind, ..self }
         }
         return WordContext {
             raw: kind,

@@ -45,7 +45,7 @@ fn parse_math_source(source: String, dialect: MathDialect) -> MathParse {
             let _ = parser.advance()
         } else {
             let expected = if mode == MathMode.Display { "$$" } else { "$" }
-            parser.report(MathDiagnosticKind.MissingToken, parser.insertion(), "expected closing " ++ expected)
+            parser.report(MathDiagnosticKind.MissingToken, parser.insertion(), "expected closing " + expected)
         }
     }
     if parser.current.kind != MathTokenKind.End {
@@ -83,7 +83,7 @@ impl MathParser {
     fn take(mut self, kind: MathTokenKind, label: String) -> i64 {
         if self.current.kind == kind { return self.advance().span.end }
         let span = self.insertion()
-        self.report(MathDiagnosticKind.MissingToken, span, "expected " ++ label)
+        self.report(MathDiagnosticKind.MissingToken, span, "expected " + label)
         return span.end
     }
 
@@ -115,7 +115,7 @@ impl MathParser {
             nodes.push(node)
         }
         if nodes.len() == 1 {
-            let node = nodes.get(0) orelse math_leaf(MathNodeKind.Empty, math_span(start, end), "")
+            let node = nodes.get(0) ?? math_leaf(MathNodeKind.Empty, math_span(start, end), "")
             nodes.destroy()
             return node
         }
@@ -178,7 +178,7 @@ impl MathParser {
 
     fn missing(self, label: String) -> MathNode {
         let span = self.insertion()
-        self.report(MathDiagnosticKind.MissingArgument, span, "expected " ++ label)
+        self.report(MathDiagnosticKind.MissingArgument, span, "expected " + label)
         return math_leaf(MathNodeKind.Hole, span, "")
     }
 
@@ -238,7 +238,7 @@ impl MathParser {
             (self.lexer.dialect == MathDialect.TeX && token.kind == MathTokenKind.Column) ||
             (self.lexer.dialect == MathDialect.Typst &&
                 (token.kind == MathTokenKind.RightParen || token.kind == MathTokenKind.RightBracket)) {
-            self.report(MathDiagnosticKind.UnexpectedToken, token.span, "unexpected " ++ token.spelling)
+            self.report(MathDiagnosticKind.UnexpectedToken, token.span, "unexpected " + token.spelling)
             return math_leaf(MathNodeKind.Hole, token.span, "")
         }
         return math_leaf(math_glyph_kind(token.spelling), token.span, token.spelling)
@@ -296,14 +296,14 @@ impl MathParser {
                 environment != "cases" {
                 if environment != "" {
                     self.report(MathDiagnosticKind.UnknownEnvironment, math_span(start, self.previous_end),
-                        "unknown environment " ++ environment)
+                        "unknown environment " + environment)
                 }
                 return math_leaf(MathNodeKind.Hole, math_span(start, self.previous_end), "")
             }
             return self.matrix(depth, start, environment, false)
         }
         if name == "right" || name == "end" {
-            self.report(MathDiagnosticKind.UnexpectedToken, token.span, "unexpected \\" ++ name)
+            self.report(MathDiagnosticKind.UnexpectedToken, token.span, "unexpected \\" + name)
             if name == "right" { self.delimiter() } else { self.environment_name() }
             return math_leaf(MathNodeKind.Hole, math_span(start, self.previous_end), "")
         }
@@ -317,7 +317,7 @@ impl MathParser {
             return math_leaf(MathNodeKind.Glyph, token.span, glyph)
         }
         if name == "" { self.report(MathDiagnosticKind.MissingToken, self.insertion(), "expected control sequence") }
-        else { self.report(MathDiagnosticKind.UnknownCommand, token.span, "unknown command \\" ++ name) }
+        else { self.report(MathDiagnosticKind.UnknownCommand, token.span, "unknown command \\" + name) }
         return math_leaf(MathNodeKind.Hole, token.span, name)
     }
 
@@ -419,18 +419,18 @@ impl MathParser {
             let closing = self.peek_environment_name()
             if closing != "" && closing != name && self.environment_is_ancestor(closing) {
                 self.report(MathDiagnosticKind.MissingToken, self.insertion(),
-                    "expected \\end{" ++ name ++ "}")
+                    "expected \\end{" + name + "}")
             } else {
                 let end_start = self.advance().span.start
                 let actual = self.environment_name()
                 end = self.previous_end
                 if actual != "" && actual != name {
                     self.report(MathDiagnosticKind.MismatchedEnvironment, math_span(end_start, end),
-                        "expected \\end{" ++ name ++ "}")
+                        "expected \\end{" + name + "}")
                 }
             }
         } else {
-            self.report(MathDiagnosticKind.MissingToken, self.insertion(), "expected \\end{" ++ name ++ "}")
+            self.report(MathDiagnosticKind.MissingToken, self.insertion(), "expected \\end{" + name + "}")
         }
         let span = math_span(start, end)
         let kind = if name == "cases" { MathNodeKind.Cases } else { MathNodeKind.Matrix }

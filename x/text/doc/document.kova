@@ -40,18 +40,18 @@ impl Document {
     pub fn root_count(self) -> i64 { return self.roots.len() }
 
     pub fn root(self, index: i64) -> Option[Block] {
-        let id = self.roots.get(index) orelse { return None }
+        let id = self.roots.get(index) ?? { return None }
         return self.block(id)
     }
 
     pub fn block(self, id: NodeId) -> Option[Block] {
-        let entry = self.index.get(id) orelse { return None }
+        let entry = self.index.get(id) ?? { return None }
         return Some(entry.block)
     }
 
     // A root has the nil parent. An unknown ID returns None.
     pub fn parent_id(self, id: NodeId) -> Option[NodeId] {
-        let entry = self.index.get(id) orelse { return None }
+        let entry = self.index.get(id) ?? { return None }
         return Some(entry.parent)
     }
 
@@ -62,8 +62,8 @@ impl Document {
         if self.index.storage == other.index.storage && self.roots == other.roots { return true }
         let mut index = 0
         while index < self.root_count() {
-            let left = self.root(index) orelse { return false }
-            let right = other.root(index) orelse { return false }
+            let left = self.root(index) ?? { return false }
+            let right = other.root(index) ?? { return false }
             if !left.equals(right) { return false }
             index += 1
         }
@@ -73,16 +73,16 @@ impl Document {
     // Replace an existing block while preserving its ID and position.
     // Copies the child vectors along the ancestor path and shares other subtrees.
     pub fn replace_block(self, replacement: Block) -> Option[Document] {
-        let old = self.index.get(replacement.id()) orelse { return None }
+        let old = self.index.get(replacement.id()) ?? { return None }
         if old.block.equals(replacement) { return Some(self) }
 
         let mut index = self.index
         if old.block.children.blocks != replacement.children.blocks {
-            let removed = Vec[Block].try_owned_with_capacity(0) orelse { return None }
+            let removed = Vec[Block].try_owned_with_capacity(0) ?? { return None }
             defer removed.destroy()
-            let added = Vec[IndexedBlock].try_owned_with_capacity(0) orelse { return None }
+            let added = Vec[IndexedBlock].try_owned_with_capacity(0) ?? { return None }
             defer added.destroy()
-            let updated = Vec[IndexedBlock].try_owned_with_capacity(0) orelse { return None }
+            let updated = Vec[IndexedBlock].try_owned_with_capacity(0) ?? { return None }
             defer updated.destroy()
             if !validate_child_edits(self.index, old.block, replacement, removed, added, updated) { return None }
             for block in removed { index = index.remove_subtree(block) }
@@ -95,7 +95,7 @@ impl Document {
         let mut changed = replacement
         let mut parent_id = old.parent
         while !parent_id.is_nil() {
-            let ancestor = self.index.get(parent_id) orelse { return None }
+            let ancestor = self.index.get(parent_id) ?? { return None }
             changed = ancestor.block.with_child_replaced(changed)
             index = index.put(IndexedBlock { block: changed, parent: ancestor.parent }, 1)
             parent_id = ancestor.parent
@@ -122,7 +122,7 @@ impl Document {
     }
 
     pub fn remove_root(self, position: i64) -> Option[Document] {
-        let root = self.root(position) orelse { return None }
+        let root = self.root(position) ?? { return None }
         let roots = self.roots.clone()
         roots.remove(position)
         return Some(Document.with_root_order(roots, self.index.remove_subtree(root)))

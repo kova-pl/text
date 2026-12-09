@@ -182,7 +182,7 @@ fn math_path_finite(path: MathPath) -> bool {
     if !math_finite(path.x) || !math_finite(path.y) { return false }
     let mut index = 0
     while index < path.command_count() {
-        let command = path.command(index) orelse { return false }
+        let command = path.command(index) ?? { return false }
         match command {
             MathPathCommand.MoveTo(point) => {
                 if !math_point_finite(point) { return false }
@@ -215,7 +215,7 @@ fn math_op_finite(op: MathDrawOp) -> bool {
 fn math_ops_finite(ops: Vec[MathDrawOp]) -> bool {
     let mut index = 0
     while index < ops.len() {
-        let op = ops.get(index) orelse { return false }
+        let op = ops.get(index) ?? { return false }
         if !math_op_finite(op) { return false }
         index += 1
     }
@@ -252,7 +252,7 @@ impl MathLayoutBuilder {
         if x == 0.0 && y == 0.0 { return }
         let mut index = first
         while index < end {
-            let op = self.ops.get(index) orelse { return }
+            let op = self.ops.get(index) ?? { return }
             let moved = match op {
                 MathDrawOp.GlyphRun(run) => {
                     let mut glyph = run
@@ -341,7 +341,7 @@ impl MathLayoutBuilder {
         let mut previous_op = false
         let mut i = 0
         while i < node.child_count() {
-            let child = node.child(i) orelse { break }
+            let child = node.child(i) ?? { break }
             let measured = self.node(child, style)
             if measured.box.w > 0.0 || measured.box.height() > 0.0 || measured.first_op != measured.end_op {
                 let operator = child.kind() == MathNodeKind.Operator
@@ -480,7 +480,7 @@ impl MathLayoutBuilder {
         let mut h = 0.0
         let mut i = 0
         while i < node.child_count() {
-            let row = node.child(i) orelse { break }
+            let row = node.child(i) ?? { break }
             let mut ascent = 0.0
             let mut descent = 0.0
             let mut col = 0
@@ -490,7 +490,7 @@ impl MathLayoutBuilder {
                 if col == widths.len() {
                     widths.push(cell.box.w)
                 } else {
-                    let previous = widths.get(col) orelse 0.0
+                    let previous = widths.get(col) ?? 0.0
                     widths.set(col, max_f64(previous, cell.box.w))
                 }
                 ascent = max_f64(ascent, cell.box.ascent)
@@ -510,7 +510,7 @@ impl MathLayoutBuilder {
         let mut w = 0.0
         let mut col = 0
         while col < widths.len() {
-            w += widths.get(col) orelse 0.0
+            w += widths.get(col) ?? 0.0
             if col > 0 { w += column_gap }
             col += 1
         }
@@ -519,13 +519,13 @@ impl MathLayoutBuilder {
         let mut cell_index = 0
         let mut row_index = 0
         while row_index < rows.len() {
-            let row = rows.get(row_index) orelse { break }
+            let row = rows.get(row_index) ?? { break }
             let mut x = 0.0
             col = 0
             y += row.ascent
             while cell_index < row.end_cell {
-                let cell = cells.get(cell_index) orelse { break }
-                let width = widths.get(col) orelse 0.0
+                let cell = cells.get(cell_index) ?? { break }
+                let width = widths.get(col) ?? 0.0
                 let offset = if node.kind() == MathNodeKind.Cases { 0.0 } else { (width - cell.box.w) / 2.0 }
                 self.place(cell, x + offset, y)
                 x += width + column_gap
@@ -569,7 +569,7 @@ fn math_slot_present(node: MathNode, index: i64) -> bool {
 }
 
 fn math_stacked_limits(node: MathNode) -> bool {
-    let base = node.child(0) orelse { return false }
+    let base = node.child(0) ?? { return false }
     if base.kind() != MathNodeKind.LargeOperator { return false }
     let text = base.text()
     return text != "∫" && text != "∬" && text != "∭" && text != "∮"

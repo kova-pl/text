@@ -19,7 +19,7 @@ fn valid_text(value: String) -> bool {
 fn put_word(bytes: Bytes, word: u64) -> Result[void, StoreErr] {
     let mut shift: u64 = 0
     while shift < 64 {
-        bytes.push_byte(((word >> shift) & 255) as u8) catch |error| { return Err(StoreErr.from_bytes(error)) }
+        bytes.push_byte(((word >> shift) & 255) as u8) catch error { return Err(StoreErr.from_bytes(error)) }
         shift += 8
     }
     return Ok(void)
@@ -28,7 +28,7 @@ fn put_word(bytes: Bytes, word: u64) -> Result[void, StoreErr] {
 fn put_text(bytes: Bytes, value: String) -> Result[void, StoreErr] {
     if !valid_text(value) { return Err(StoreErr.InvalidInput("invalid UTF-8 in document payload")) }
     try put_word(bytes, value.len as u64)
-    bytes.append_str(value) catch |error| { return Err(StoreErr.from_bytes(error)) }
+    bytes.append_str(value) catch error { return Err(StoreErr.from_bytes(error)) }
     return Ok(void)
 }
 
@@ -95,14 +95,14 @@ fn encode_block(bytes: Bytes, block: Block) -> Result[void, StoreErr] {
     try put_word(bytes, content.span_count() as u64)
     let mut pos = 0
     while pos < content.span_count() {
-        let span = content.span(pos) orelse { return Err(StoreErr.Corrupt("missing inline span")) }
+        let span = content.span(pos) ?? { return Err(StoreErr.Corrupt("missing inline span")) }
         try put_span(bytes, span)
         pos += 1
     }
     try put_word(bytes, block.child_count() as u64)
     pos = 0
     while pos < block.child_count() {
-        let child = block.child(pos) orelse { return Err(StoreErr.Corrupt("missing child")) }
+        let child = block.child(pos) ?? { return Err(StoreErr.Corrupt("missing child")) }
         try put_word(bytes, child.id().raw)
         pos += 1
     }
@@ -112,7 +112,7 @@ fn encode_block(bytes: Bytes, block: Block) -> Result[void, StoreErr] {
 fn encode_roots(bytes: Bytes, document: Document) -> Result[void, StoreErr] {
     let mut pos = 0
     while pos < document.root_count() {
-        let root = document.root(pos) orelse { return Err(StoreErr.Corrupt("missing root")) }
+        let root = document.root(pos) ?? { return Err(StoreErr.Corrupt("missing root")) }
         try put_word(bytes, root.id().raw)
         pos += 1
     }
@@ -132,7 +132,7 @@ impl RecordReader {
         let mut word: u64 = 0
         let mut shift: u64 = 0
         while shift < 64 {
-            let byte = self.bytes.at(self.pos) orelse { return Err(StoreErr.Corrupt("truncated record byte")) }
+            let byte = self.bytes.at(self.pos) ?? { return Err(StoreErr.Corrupt("truncated record byte")) }
             word |= (byte as u64) << shift
             shift += 8
             self.pos += 1
@@ -150,10 +150,10 @@ impl RecordReader {
 
     fn text(mut self) -> Result[String, StoreErr] {
         let length = try self.count(1)
-        let slice = self.bytes.slice(self.pos, self.pos + length) catch |error| { return Err(StoreErr.from_bytes(error)) }
+        let slice = self.bytes.slice(self.pos, self.pos + length) catch error { return Err(StoreErr.from_bytes(error)) }
         defer slice.destroy()
         self.pos += length
-        let value = slice.to_str() catch |error| { return Err(StoreErr.from_bytes(error)) }
+        let value = slice.to_str() catch error { return Err(StoreErr.from_bytes(error)) }
         return Ok(value)
     }
 
@@ -188,7 +188,7 @@ impl RecordReader {
         let ids = Vec[NodeId].with_capacity(count)
         let mut pos = 0
         while pos < count {
-            let word = self.word() catch |error| { ids.destroy() return Err(error) }
+            let word = self.word() catch error { ids.destroy() return Err(error) }
             let id = NodeId.create(word)
             if id.is_nil() {
                 ids.destroy()
@@ -232,7 +232,7 @@ impl RecordReader {
         try self.mark_strings(marks, false)
         let mark_set = try with_slice[Mark, MarkSet](marks, |items| MarkSet.from_marks(items))
         if (mark_set.bits() as u64) != bits { return Err(StoreErr.Corrupt("inconsistent mark flags")) }
-        let span = InlineSpan.create(text, mark_set) orelse { return Err(StoreErr.Corrupt("invalid span text")) }
+        let span = InlineSpan.create(text, mark_set) ?? { return Err(StoreErr.Corrupt("invalid span text")) }
         return Ok(span)
     }
 }

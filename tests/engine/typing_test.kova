@@ -253,17 +253,28 @@ fn verify_markdown_list_payloads() {
     assert_eq(some(unchecked_source.document.block(id)).kind(), BlockKind.TaskList(false))
 }
 
-test "Markdown shorthand applies a block kind and exposes toggleable notation" { verify_markdown_block_shorthand() }
-test "inline Markdown preserves existing marks and shifts ghost anchors through spacing" { verify_inline_markdown() }
-test "auto-pairs insert, skip and backspace through transaction steps" { verify_auto_pairs() }
-test "tag recognition refreshes the mark and preserves a mixed-script tag name" { verify_tag_recognition() }
-test "typing preserves literal blocks and backspace deletes a whole grapheme" { verify_literal_blocks_and_grapheme_deletion() }
-test "auto-pair closer dispatches Markdown link conversion" { verify_markdown_link() }
-test "invalid typing coordinates reject the transaction" { verify_invalid_typing_coordinates() }
-test "CJK Latin spacing waits for a pending inline code span to close" { verify_pending_inline_code() }
-test "CJK Latin spacing still applies outside a pending code opener" { verify_spacing_outside_pending_code() }
-test "backspace rejects a caret inside a grapheme" { verify_backspace_inside_grapheme() }
-test "Markdown ordered list start and task checked state survive conversion" { verify_markdown_list_payloads() }
+@test("Markdown shorthand applies a block kind and exposes toggleable notation")
+fn __test_tests_engine_typing_test_0_1() -> void { verify_markdown_block_shorthand() }
+@test("inline Markdown preserves existing marks and shifts ghost anchors through spacing")
+fn __test_tests_engine_typing_test_0_2() -> void { verify_inline_markdown() }
+@test("auto-pairs insert, skip and backspace through transaction steps")
+fn __test_tests_engine_typing_test_0_3() -> void { verify_auto_pairs() }
+@test("tag recognition refreshes the mark and preserves a mixed-script tag name")
+fn __test_tests_engine_typing_test_0_4() -> void { verify_tag_recognition() }
+@test("typing preserves literal blocks and backspace deletes a whole grapheme")
+fn __test_tests_engine_typing_test_0_5() -> void { verify_literal_blocks_and_grapheme_deletion() }
+@test("auto-pair closer dispatches Markdown link conversion")
+fn __test_tests_engine_typing_test_0_6() -> void { verify_markdown_link() }
+@test("invalid typing coordinates reject the transaction")
+fn __test_tests_engine_typing_test_0_7() -> void { verify_invalid_typing_coordinates() }
+@test("CJK Latin spacing waits for a pending inline code span to close")
+fn __test_tests_engine_typing_test_0_8() -> void { verify_pending_inline_code() }
+@test("CJK Latin spacing still applies outside a pending code opener")
+fn __test_tests_engine_typing_test_0_9() -> void { verify_spacing_outside_pending_code() }
+@test("backspace rejects a caret inside a grapheme")
+fn __test_tests_engine_typing_test_0_10() -> void { verify_backspace_inside_grapheme() }
+@test("Markdown ordered list start and task checked state survive conversion")
+fn __test_tests_engine_typing_test_0_11() -> void { verify_markdown_list_payloads() }
 
 fn main() {
     verify_markdown_block_shorthand()

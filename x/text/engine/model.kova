@@ -156,20 +156,20 @@ pub struct SiblingRestore {
 }
 
 fn get_block(document: Document, id: NodeId) -> Result[Block, EngineErr] {
-    let block = document.block(id) orelse { return Err(EngineErr.MissingBlock(id)) }
+    let block = document.block(id) ?? { return Err(EngineErr.MissingBlock(id)) }
     return Ok(block)
 }
 
 fn validate_selection(document: Document, selection: Option[Selection]) -> Result[void, EngineErr] {
     if let Some(value) = selection {
-        let _ = value.normalized(document) orelse { return Err(EngineErr.InvalidSelection) }
+        let _ = value.normalized(document) ?? { return Err(EngineErr.InvalidSelection) }
     }
     return Ok(void)
 }
 
 fn replace_block(frame: EditFrame, before: Block, after: Block, selection: Option[Selection])
     -> Result[StepOutcome, EngineErr] {
-    let document = frame.document.replace_block(after) orelse {
+    let document = frame.document.replace_block(after) ?? {
         return Err(EngineErr.InvalidStructure(after.id()))
     }
     try validate_selection(document, selection)

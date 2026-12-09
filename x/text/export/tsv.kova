@@ -24,13 +24,13 @@ struct TsvTarget {
 }
 
 fn tsv_target(document: Document, selection: Selection) -> Option[TsvTarget] {
-    let normalized = selection.normalized(document) orelse { return None }
+    let normalized = selection.normalized(document) ?? { return None }
     let (id, top, left, bottom, right, entire) = match normalized {
         Selection.CellGrid(id, top, left, bottom, right) => (id, top, left, bottom, right, false),
         Selection.Node(id) => (id, 0, 0, 0, 0, true),
         _ => { return None },
     }
-    let table = document.block(id) orelse { return None }
+    let table = document.block(id) ?? { return None }
     return match table.kind() {
         BlockKind.Table(rows, columns) => Some(TsvTarget {
             table: table, rows: rows, columns: columns, entire_table: entire,
@@ -62,9 +62,9 @@ fn tsv_quote(text: String, single_column: bool) -> String {
         offset += 1
     }
     if !needs_quote { return text }
-    if start == 0 { return "\"" ++ text ++ "\"" }
+    if start == 0 { return "\"" + text + "\"" }
     parts.push(raw_slice(text, start, text.len))
-    return "\"" ++ join_text(parts, "") ++ "\""
+    return "\"" + join_text(parts, "") + "\""
 }
 
 fn tsv_write(table: Block, columns: i64, range: CellRectangle) -> Option[String] {
@@ -91,7 +91,7 @@ fn tsv_write(table: Block, columns: i64, range: CellRectangle) -> Option[String]
 
 // Export a table node or a normalized, inclusive CellGrid selection.
 pub fn export_tsv(document: Document, selection: Selection) -> Option[String] {
-    let target = tsv_target(document, selection) orelse { return None }
+    let target = tsv_target(document, selection) ?? { return None }
     return tsv_write(target.table, target.columns, target.range)
 }
 
@@ -148,7 +148,7 @@ fn tsv_read(source: String, cells: Vec[String]) -> Option[TsvGrid] {
     let mut columns = 0
     let mut width = 0
     while true {
-        let (field, end) = tsv_field(source, offset) orelse { return None }
+        let (field, end) = tsv_field(source, offset) ?? { return None }
         cells.push(field)
         width += 1
         let byte = at_byte(source, end)
@@ -173,7 +173,7 @@ fn tsv_read(source: String, cells: Vec[String]) -> Option[TsvGrid] {
 pub fn import_tsv(source: String) -> Option[Document] {
     let cells = Vec[String].create()
     defer cells.destroy()
-    let grid = tsv_read(source, cells) orelse { return None }
+    let grid = tsv_read(source, cells) ?? { return None }
     let children = Vec[Block].with_capacity(cells.len())
     defer children.destroy()
     let mut raw: u64 = 2
@@ -223,12 +223,12 @@ fn tsv_replacement(document: Document, target: TsvTarget, source: TsvGrid) -> Op
     if !target.entire_table {
         let mut extra = children.len()
         while extra < target.table.child_count() {
-            let child = target.table.child(extra) orelse { break }
+            let child = target.table.child(extra) ?? { break }
             children.push(child)
             extra += 1
         }
     }
-    let table = target.table.with_kind(BlockKind.Table(rows, columns)) orelse { return None }
+    let table = target.table.with_kind(BlockKind.Table(rows, columns)) ?? { return None }
     if children.is_empty() { return Some(table.with_children([])) }
     return Some(with_children(table, children))
 }
@@ -236,10 +236,10 @@ fn tsv_replacement(document: Document, target: TsvTarget, source: TsvGrid) -> Op
 // Replace a selected table or paste into a CellGrid of the exact same size.
 // Preserve the IDs of surviving cells and the contents outside the range.
 pub fn import_tsv_into(document: Document, selection: Selection, source: String) -> Option[Document] {
-    let target = tsv_target(document, selection) orelse { return None }
+    let target = tsv_target(document, selection) ?? { return None }
     let cells = Vec[String].create()
     defer cells.destroy()
-    let grid = tsv_read(source, cells) orelse { return None }
-    let replacement = tsv_replacement(document, target, grid) orelse { return None }
+    let grid = tsv_read(source, cells) ?? { return None }
+    let replacement = tsv_replacement(document, target, grid) ?? { return None }
     return document.replace_block(replacement)
 }

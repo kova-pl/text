@@ -8,19 +8,23 @@ import std.text.{contains, ends_with, find_byte_offset, parse_i64, repeat, start
 import x.text.doc.{Document}
 import x.text.export.{export_pdf, import_markdown}
 
-test "PDF writes deterministic paginated objects with exact xref and stream offsets" { pdf_multi_page() }
-test "PDF represents an empty document with one valid page" { pdf_empty() }
-test "PDF escapes literal operands and preserves extractable Unicode" { pdf_literal_text() }
-test "PDF wraps using the emitted glyph widths of each font" { pdf_glyph_widths() }
+@test("PDF writes deterministic paginated objects with exact xref and stream offsets")
+fn __test_tests_export_pdf_test_0_46() -> void { pdf_multi_page() }
+@test("PDF represents an empty document with one valid page")
+fn __test_tests_export_pdf_test_0_47() -> void { pdf_empty() }
+@test("PDF escapes literal operands and preserves extractable Unicode")
+fn __test_tests_export_pdf_test_0_48() -> void { pdf_literal_text() }
+@test("PDF wraps using the emitted glyph widths of each font")
+fn __test_tests_export_pdf_test_0_49() -> void { pdf_glyph_widths() }
 
 fn require_offset(text: String, token: String, start: i64) -> i64 {
-    let offset = find_byte_offset(text, token, start) orelse -1
-    assert_msg(offset >= 0, "missing PDF token: " ++ token)
+    let offset = find_byte_offset(text, token, start) ?? -1
+    assert_msg(offset >= 0, "missing PDF token: " + token)
     return offset
 }
 
 fn read_integer(text: String, start: i64, end: i64) -> i64 {
-    let number = parse_i64(text[start..end]) orelse -1
+    let number = parse_i64(text[start..end]) ?? -1
     assert_msg(number >= 0, "invalid PDF decimal field")
     return number
 }
@@ -36,7 +40,7 @@ fn check_pdf_structure(pdf: String) -> i64 {
     let first_entry = count_end + 1
     assert_eq(pdf[first_entry..first_entry + 20], "0000000000 65535 f \n")
     let trailer = first_entry + size * 20
-    assert_eq(pdf[trailer..startxref], "trailer\n<< /Size " ++ fmt_i64(size) ++ " /Root 1 0 R >>\nstartxref\n")
+    assert_eq(pdf[trailer..startxref], "trailer\n<< /Size " + fmt_i64(size) + " /Root 1 0 R >>\nstartxref\n")
 
     let mut previous = 0
     let mut page_count = 0
@@ -49,7 +53,7 @@ fn check_pdf_structure(pdf: String) -> i64 {
         assert_msg(offset > previous && offset < xref, "object offsets strictly increase")
         let bound = if object + 1 == size { xref } else { read_integer(pdf, entry + 20, entry + 30) }
         assert_eq(pdf[bound - 8..bound], "\nendobj\n")
-        let header = fmt_i64(object) ++ " 0 obj\n"
+        let header = fmt_i64(object) + " 0 obj\n"
         assert_eq(pdf[offset..offset + header.len], header)
         let body = offset + header.len
         if object == 1 {
@@ -62,16 +66,16 @@ fn check_pdf_structure(pdf: String) -> i64 {
             let mut kid = 7
             let mut expected = "<< /Type /Pages /Kids ["
             while kid < size {
-                if kid > 7 { expected = expected ++ " " }
-                expected = expected ++ fmt_i64(kid) ++ " 0 R"
+                if kid > 7 { expected = expected + " " }
+                expected = expected + fmt_i64(kid) + " 0 R"
                 kid += 2
             }
-            assert_eq(pdf[body..count_at], expected ++ "] /Count ")
+            assert_eq(pdf[body..count_at], expected + "] /Count ")
         }
         if object >= 7 && object % 2 == 1 {
             let page = pdf[body..bound - 8]
             assert_msg(starts_with(page, "<< /Type /Page /Parent 2 0 R "), "page points to page tree")
-            assert_msg(ends_with(page, "/Contents " ++ fmt_i64(object + 1) ++ " 0 R >>"), "page points to its stream")
+            assert_msg(ends_with(page, "/Contents " + fmt_i64(object + 1) + " 0 R >>"), "page points to its stream")
             page_count += 1
         }
         if object >= 8 && object % 2 == 0 {
@@ -91,13 +95,13 @@ fn check_pdf_structure(pdf: String) -> i64 {
 }
 
 fn pdf_fixture() -> Document {
-    let source = "---\ntitle: omitted from PDF\n---\n\n# Vector document\n\n" ++
-        "Café — 文😀\n\n***\n\n```keel\n(first) \\path\n" ++
-        repeat("code line\n", 61) ++ "last code line\n```\n\n" ++
-        "| Left | Right |\n| --- | --- |\n| " ++ repeat("tall&#10;", 124) ++
-        "end of tall cell | neighbor |\n| next row | after tall cell |\n\n" ++
-        "| " ++ repeat("heading | ", 15) ++ "final column |\n|" ++ repeat(" --- |", 16) ++
-        "\n| " ++ repeat("value | ", 15) ++ "edge value |\n\n![alt](figure.svg)\n: Closing caption"
+    let source = "---\ntitle: omitted from PDF\n---\n\n# Vector document\n\n" +
+        "Café — 文😀\n\n***\n\n```keel\n(first) \\path\n" +
+        repeat("code line\n", 61) + "last code line\n```\n\n" +
+        "| Left | Right |\n| --- | --- |\n| " + repeat("tall&#10;", 124) +
+        "end of tall cell | neighbor |\n| next row | after tall cell |\n\n" +
+        "| " + repeat("heading | ", 15) + "final column |\n|" + repeat(" --- |", 16) +
+        "\n| " + repeat("value | ", 15) + "edge value |\n\n![alt](figure.svg)\n: Closing caption"
     return import_markdown(source)
 }
 
@@ -126,7 +130,7 @@ fn pdf_literal_text() {
     assert_msg(contains(pdf, "(\\(first\\) \\\\path) Tj"), "PDF literal delimiters are escaped")
     assert_msg(contains(pdf, "Caf\\351 \\227 ??"), "WinAnsi and Unicode fallback glyphs")
     assert_msg(contains(pdf, "6587D83DDE00> >> BDC"), "Unicode retained as UTF-16BE ActualText")
-    let overflow = export_pdf(import_markdown(repeat("文", 640) ++ "tail"))
+    let overflow = export_pdf(import_markdown(repeat("文", 640) + "tail"))
     assert_msg(check_pdf_structure(overflow) == 1, "long Unicode word wraps by scalar")
     assert_msg(contains(overflow, "007400610069006C>"), "wrapped Unicode retains trailing text")
 }
@@ -135,23 +139,23 @@ fn pdf_glyph_widths() {
     // Letter pages have 516 pt between the margins. 60 Times-Roman ampersands
     // at 11 pt fit (60 × 778 × 11 / 1000), while 61 cross the right margin.
     let body = export_pdf(import_markdown(repeat("&", 71)))
-    assert_msg(contains(body, "BT /F3 11 Tf 48 733 Td (" ++ repeat("&", 60) ++ ") Tj"), "Times-Roman first line fits")
-    assert_msg(contains(body, "BT /F3 11 Tf 48 718 Td (" ++ repeat("&", 11) ++ ") Tj"), "remaining ampersands wrap")
+    assert_msg(contains(body, "BT /F3 11 Tf 48 733 Td (" + repeat("&", 60) + ") Tj"), "Times-Roman first line fits")
+    assert_msg(contains(body, "BT /F3 11 Tf 48 718 Td (" + repeat("&", 11) + ") Tj"), "remaining ampersands wrap")
 
-    let heading = export_pdf(import_markdown("# " ++ repeat("&", 35)))
-    assert_msg(contains(heading, " Td (" ++ repeat("&", 32) ++ ") Tj"), "Helvetica Bold ampersands use 722 units")
+    let heading = export_pdf(import_markdown("# " + repeat("&", 35)))
+    assert_msg(contains(heading, " Td (" + repeat("&", 32) + ") Tj"), "Helvetica Bold ampersands use 722 units")
     assert_msg(contains(heading, " Td (&&&) Tj"), "bold text continues on the next line")
 
-    let caption = export_pdf(import_markdown("![" ++ repeat("—", 55) ++ "](figure.svg)"))
-    assert_msg(contains(caption, " Td (" ++ repeat("\\227", 51) ++ ") Tj"), "Helvetica WinAnsi em dashes use 1000 units")
-    assert_msg(contains(caption, " Td (" ++ repeat("\\227", 4) ++ ") Tj"), "remaining WinAnsi bytes wrap")
+    let caption = export_pdf(import_markdown("![" + repeat("—", 55) + "](figure.svg)"))
+    assert_msg(contains(caption, " Td (" + repeat("\\227", 51) + ") Tj"), "Helvetica WinAnsi em dashes use 1000 units")
+    assert_msg(contains(caption, " Td (" + repeat("\\227", 4) + ") Tj"), "remaining WinAnsi bytes wrap")
 
     let fallback = export_pdf(import_markdown(repeat("文", 106)))
-    assert_msg(contains(fallback, " Td (" ++ repeat("?", 105) ++ ") Tj"), "fallback uses the question mark width")
+    assert_msg(contains(fallback, " Td (" + repeat("?", 105) + ") Tj"), "fallback uses the question mark width")
     assert_msg(contains(fallback, " Td (?) Tj"), "remaining fallback glyph wraps")
 
-    let code = export_pdf(import_markdown("```\n" ++ repeat("\t", 22) ++ "\n```"))
-    assert_msg(contains(code, " Td (" ++ repeat(" ", 84) ++ ") Tj"), "each Courier tab advances four spaces")
+    let code = export_pdf(import_markdown("```\n" + repeat("\t", 22) + "\n```"))
+    assert_msg(contains(code, " Td (" + repeat(" ", 84) + ") Tj"), "each Courier tab advances four spaces")
     assert_msg(contains(code, " Td (    ) Tj"), "remaining tab wraps")
 }
 

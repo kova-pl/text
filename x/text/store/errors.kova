@@ -41,11 +41,11 @@ impl StoreErr {
     fn copy_diagnostic(self) -> StoreErr {
         return match self {
             StoreErr.Sqlite(sqlite) => StoreErr.Sqlite(SqliteError {
-                kind: sqlite.kind, code: sqlite.code, extended_code: sqlite.extended_code, message: sqlite.message ++ "",
+                kind: sqlite.kind, code: sqlite.code, extended_code: sqlite.extended_code, message: sqlite.message + "",
             }),
-            StoreErr.Corrupt(message) => StoreErr.Corrupt(message ++ ""),
-            StoreErr.InvalidInput(message) => StoreErr.InvalidInput(message ++ ""),
-            StoreErr.InvalidQuery(message) => StoreErr.InvalidQuery(message ++ ""),
+            StoreErr.Corrupt(message) => StoreErr.Corrupt(message + ""),
+            StoreErr.InvalidInput(message) => StoreErr.InvalidInput(message + ""),
+            StoreErr.InvalidQuery(message) => StoreErr.InvalidQuery(message + ""),
             _ => self,
         }
     }

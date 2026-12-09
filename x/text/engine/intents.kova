@@ -88,7 +88,7 @@ impl IntentLog {
     pub fn count(self) -> i64 { return self.count }
 
     pub fn latest(self) -> Option[IntentEntry] {
-        let link = self.head() orelse { return None }
+        let link = self.head() ?? { return None }
         return Some(link.entry)
     }
 
@@ -112,7 +112,7 @@ impl IntentLog {
     }
 
     fn head(self) -> Option[IntentLink] {
-        let storage = self.storage orelse { return None }
+        let storage = self.storage ?? { return None }
         return storage.first()
     }
 }

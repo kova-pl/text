@@ -29,7 +29,7 @@ fn require_store[T](result: Result[T, StoreErr]) -> T {
 }
 
 fn require_ok[E](result: Result[void, E]) -> void {
-    result catch |_| { assert_msg(false, "unexpected fixture error") }
+    result catch { assert_msg(false, "unexpected fixture error") }
 }
 
 fn some[T](value: Option[T]) -> T {
@@ -89,10 +89,10 @@ impl TestDirectory {
 
     fn remove(self, file: String) -> void {
         let path = path_join(self.name, file)
-        self.fs.remove(path) catch |_| {}
-        self.fs.remove(path ++ "-wal") catch |_| {}
-        self.fs.remove(path ++ "-shm") catch |_| {}
-        self.fs.remove(path ++ "-journal") catch |_| {}
+        self.fs.remove(path) catch {}
+        self.fs.remove(path + "-wal") catch {}
+        self.fs.remove(path + "-shm") catch {}
+        self.fs.remove(path + "-journal") catch {}
     }
 
     fn remove_generation(self, path: String) -> void {

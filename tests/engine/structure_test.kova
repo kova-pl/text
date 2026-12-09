@@ -181,12 +181,18 @@ fn verify_invalid_table_dimensions() {
     }
 }
 
-test "split, join, indent and outdent retain block IDs and marked text" { verify_block_structure_edits() }
-test "table row and column edits preserve stable row-major cells and grid direction" { verify_table_row_and_column_edits() }
-test "table materialization and empty axes retain exact prior states" { verify_table_materialization() }
-test "duplicate cell IDs and direct cell reparenting are rejected" { verify_invalid_cell_edits() }
-test "SetBlockKind rejects mismatched populated table dimensions" { verify_populated_table_dimensions() }
-test "set_block_kind_rejects_invalid_table_dimensions" { verify_invalid_table_dimensions() }
+@test("split, join, indent and outdent retain block IDs and marked text")
+fn __test_tests_engine_structure_test_0_1() -> void { verify_block_structure_edits() }
+@test("table row and column edits preserve stable row-major cells and grid direction")
+fn __test_tests_engine_structure_test_0_2() -> void { verify_table_row_and_column_edits() }
+@test("table materialization and empty axes retain exact prior states")
+fn __test_tests_engine_structure_test_0_3() -> void { verify_table_materialization() }
+@test("duplicate cell IDs and direct cell reparenting are rejected")
+fn __test_tests_engine_structure_test_0_4() -> void { verify_invalid_cell_edits() }
+@test("SetBlockKind rejects mismatched populated table dimensions")
+fn __test_tests_engine_structure_test_0_5() -> void { verify_populated_table_dimensions() }
+@test("set_block_kind_rejects_invalid_table_dimensions")
+fn __test_tests_engine_structure_test_0_6() -> void { verify_invalid_table_dimensions() }
 
 fn main() {
     verify_block_structure_edits()

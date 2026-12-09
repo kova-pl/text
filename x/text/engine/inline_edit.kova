@@ -9,13 +9,13 @@ import x.text.rules.{TextRange}
 fn split_range(block: Block, range: TextRange) -> Result[(InlineContent, InlineContent, InlineContent), EngineErr] {
     let invalid = EngineErr.InvalidRange(block.id(), range)
     if range.start > range.end { return Err(invalid) }
-    let (prefix, right) = block.inline().split_at_byte(range.end) orelse { return Err(invalid) }
-    let (left, middle) = prefix.split_at_byte(range.start) orelse { return Err(invalid) }
+    let (prefix, right) = block.inline().split_at_byte(range.end) ?? { return Err(invalid) }
+    let (left, middle) = prefix.split_at_byte(range.start) ?? { return Err(invalid) }
     return Ok((left, middle, right))
 }
 
 fn inline_with_marks(text: String, marks: MarkSet, id: NodeId) -> Result[InlineContent, EngineErr] {
-    let span = InlineSpan.create(text, marks) orelse { return Err(EngineErr.InvalidText(id)) }
+    let span = InlineSpan.create(text, marks) ?? { return Err(EngineErr.InvalidText(id)) }
     return Ok(InlineContent.create([span]))
 }
 
@@ -35,8 +35,8 @@ fn mark_runs(content: InlineContent, start: i64, end: i64, id: NodeId,
     let count = end - start
     if count == 0 { return Ok(InlineContent.empty()) }
     if count == 1 {
-        let span = content.span(start) orelse { return Err(EngineErr.InvalidText(id)) }
-        let replacement = InlineSpan.create(span.text(), transform(span.marks())) orelse {
+        let span = content.span(start) ?? { return Err(EngineErr.InvalidText(id)) }
+        let replacement = InlineSpan.create(span.text(), transform(span.marks())) ?? {
             return Err(EngineErr.InvalidText(id))
         }
         return Ok(InlineContent.create([replacement]))

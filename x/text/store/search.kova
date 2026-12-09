@@ -71,7 +71,7 @@ impl Store {
         try db.begin()
         defer rollback(db)
         let hits = try collect_hits(db, filter, tag, parent, expression, titles)
-        db.commit() catch |error| {
+        db.commit() catch error {
             destroy_hits(hits)
             return Err(StoreErr.from(error))
         }
@@ -80,7 +80,7 @@ impl Store {
 }
 
 fn query_tag(tag: Option[String]) -> Result[SqliteValue, StoreErr] {
-    let value = tag orelse { return Ok(SqliteValue.Null) }
+    let value = tag ?? { return Ok(SqliteValue.Null) }
     let name = if starts_with(value, "#") { byte_slice(value, 1, value.len) } else { value }
     if name == "" || !valid_text(name) { return Err(StoreErr.InvalidQuery("invalid tag name")) }
     return Ok(SqliteValue.Text(name))
@@ -102,54 +102,54 @@ fn query_expression(filter: QueryFilter) -> Result[Option[String], StoreErr] {
     if let Some(id) = filter.note_id {
         if id == "" || !valid_text(id) { return Err(StoreErr.InvalidQuery("invalid note scope")) }
     }
-    let text = filter.text orelse { return Ok(None) }
+    let text = filter.text ?? { return Ok(None) }
     let value = match text { TextQuery.Phrase(s) => s, TextQuery.Fts(s) => s }
     if value == "" || !valid_text(value) { return Err(StoreErr.InvalidQuery("invalid search text")) }
     return Ok(Some(match text {
-        TextQuery.Phrase(_) => "\"" ++ replace_all(value, "\"", "\"\"") ++ "\"",
+        TextQuery.Phrase(_) => "\"" + replace_all(value, "\"", "\"\"") + "\"",
         TextQuery.Fts(_) => value,
     }))
 }
 
 fn fts_snippet(table: String, column: String) -> String {
-    return "snippet(" ++ table ++ "," ++ column ++ ",?7,?8,'…',24)"
+    return "snippet(" + table + "," + column + ",?7,?8,'…',24)"
 }
 
 fn marker_collision(column: String) -> String {
-    return "(instr(" ++ column ++ ",?7)>0 OR instr(" ++ column ++ ",?8)>0)"
+    return "(instr(" + column + ",?7)>0 OR instr(" + column + ",?8)>0)"
 }
 
 fn preview(column: String) -> String {
-    return "substr(" ++ column ++ ",1,160) || CASE WHEN length(" ++ column ++ ")>160 THEN '…' ELSE '' END"
+    return "substr(" + column + ",1,160) || CASE WHEN length(" + column + ")>160 THEN '…' ELSE '' END"
 }
 
 fn title_query(full_text: bool) -> String {
     let from = " FROM notes n, scope s WHERE (s.note IS NULL OR n.note_id=s.note)"
     let columns = "SELECT n.note_id AS note_id,n.title,0 AS kind,0 AS block_id,0 AS parent_id,0 AS field,"
-    if !full_text { return columns ++ preview("n.title") ++ " AS excerpt,0.0 AS relevance,0 AS collision" ++ from }
-    return columns ++ fts_snippet("note_fts", "0") ++ " AS excerpt,bm25(note_fts) AS relevance," ++
-        marker_collision("n.title") ++ " AS collision FROM note_fts JOIN notes n ON n.entry_id=note_fts.rowid, scope s " ++
+    if !full_text { return columns + preview("n.title") + " AS excerpt,0.0 AS relevance,0 AS collision" + from }
+    return columns + fts_snippet("note_fts", "0") + " AS excerpt,bm25(note_fts) AS relevance," +
+        marker_collision("n.title") + " AS collision FROM note_fts JOIN notes n ON n.entry_id=note_fts.rowid, scope s " +
         "WHERE note_fts MATCH ?6 AND (s.note IS NULL OR n.note_id=s.note)"
 }
 
 fn block_query(full_text: bool, tagged: bool) -> String {
     let columns = "SELECT n.note_id AS note_id,n.title,1 AS kind,b.block_id AS block_id,b.parent_id AS parent_id,"
-    let scope = " JOIN notes n ON n.note_id=b.note_id, scope s WHERE " ++
+    let scope = " JOIN notes n ON n.note_id=b.note_id, scope s WHERE " +
         "(s.note IS NULL OR b.note_id=s.note) AND (s.parent IS NULL OR b.parent_id=s.parent)"
     let tag_join = if tagged { " JOIN block_tags t ON t.note_id=b.note_id AND t.block_id=b.block_id" } else { "" }
     let tag_where = if tagged { " AND t.tag=s.tag" } else { "" }
     if !full_text {
-        return columns ++ "1 AS field," ++ preview("b.plain_text") ++ " AS excerpt,0.0 AS relevance,0 AS collision" ++
-            " FROM blocks b" ++ tag_join ++ scope ++ tag_where
+        return columns + "1 AS field," + preview("b.plain_text") + " AS excerpt,0.0 AS relevance,0 AS collision" +
+            " FROM blocks b" + tag_join + scope + tag_where
     }
     let body = fts_snippet("block_fts", "1")
     let attrs = fts_snippet("block_fts", "2")
-    let has_match = "instr(" ++ body ++ ",?7)>0"
-    return columns ++ "CASE WHEN " ++ has_match ++ " THEN 1 ELSE 2 END AS field," ++
-        "CASE WHEN " ++ has_match ++ " THEN " ++ body ++ " ELSE " ++ attrs ++ " END AS excerpt," ++
-        "bm25(block_fts,0.0,1.0,0.5) AS relevance,(" ++ marker_collision("b.plain_text") ++ " OR " ++
-        marker_collision("b.attributes") ++ ") AS collision FROM block_fts JOIN blocks b ON b.entry_id=block_fts.rowid" ++
-        tag_join ++ scope ++ tag_where ++ " AND block_fts MATCH ?6"
+    let has_match = "instr(" + body + ",?7)>0"
+    return columns + "CASE WHEN " + has_match + " THEN 1 ELSE 2 END AS field," +
+        "CASE WHEN " + has_match + " THEN " + body + " ELSE " + attrs + " END AS excerpt," +
+        "bm25(block_fts,0.0,1.0,0.5) AS relevance,(" + marker_collision("b.plain_text") + " OR " +
+        marker_collision("b.attributes") + ") AS collision FROM block_fts JOIN blocks b ON b.entry_id=block_fts.rowid" +
+        tag_join + scope + tag_where + " AND block_fts MATCH ?6"
 }
 
 fn collect_hits(db: SqliteDb, filter: QueryFilter, tag: SqliteValue, parent: SqliteValue,
@@ -157,8 +157,8 @@ fn collect_hits(db: SqliteDb, filter: QueryFilter, tag: SqliteValue, parent: Sql
     let note = match filter.note_id { Some(id) => SqliteValue.Text(id), None => SqliteValue.Null }
     let match_text = expression != None
     let blocks = block_query(match_text, filter.tag != None)
-    let entries = if titles { title_query(match_text) ++ " UNION ALL " ++ blocks } else { blocks }
-    let sql = "WITH scope(note,parent,tag) AS (VALUES (?1,?2,?3)) SELECT * FROM (" ++ entries ++
+    let entries = if titles { title_query(match_text) + " UNION ALL " + blocks } else { blocks }
+    let sql = "WITH scope(note,parent,tag) AS (VALUES (?1,?2,?3)) SELECT * FROM (" + entries +
         ") ORDER BY relevance,note_id COLLATE BINARY,kind,(block_id<0),block_id LIMIT ?4 OFFSET ?5"
     let limit = SqliteValue.Int(filter.limit)
     let offset = SqliteValue.Int(filter.offset)
@@ -167,15 +167,15 @@ fn collect_hits(db: SqliteDb, filter: QueryFilter, tag: SqliteValue, parent: Sql
         // longer markers until none occur in the selected rows' source.
         let mut suffix = ""
         while true {
-            let open = "<ktext-open" ++ suffix ++ ">"
-            let close = "{ktext-close" ++ suffix ++ "}"
+            let open = "<ktext-open" + suffix + ">"
+            let close = "{ktext-close" + suffix + "}"
             let rows = query_rows(db, sql, [note, parent, tag, limit, offset,
-                SqliteValue.Text(text), SqliteValue.Text(open), SqliteValue.Text(close)]) catch |error| {
+                SqliteValue.Text(text), SqliteValue.Text(open), SqliteValue.Text(close)]) catch error {
                 return Err(search_error(error))
             }
             defer rows.destroy()
             if !(try has_marker_collision(rows)) { return decode_hits(rows, open, close) }
-            suffix = suffix ++ "x"
+            suffix = suffix + "x"
         }
     }
     let rows = try query_rows(db, sql, [note, parent, tag, limit, offset])
@@ -209,7 +209,7 @@ fn decode_hits(rows: SqliteRows, open: String, close: String) -> Result[Vec[Sear
     let hits = Vec[SearchHit].with_capacity(rows.row_count())
     let mut row = 0
     while row < rows.row_count() {
-        let hit = decode_hit(rows, row, open, close) catch |error| {
+        let hit = decode_hit(rows, row, open, close) catch error {
             destroy_hits(hits)
             return Err(error)
         }
@@ -238,9 +238,9 @@ fn decode_hit(rows: SqliteRows, row: i64, open: String, close: String) -> Result
         _ => { return Err(StoreErr.Corrupt("invalid search snippet field")) },
     }
     let excerpt = try stored_text(rows, row, 6)
-    let rank = rows.get_f64(row, 7) orelse { return Err(StoreErr.Corrupt("missing search rank")) }
+    let rank = rows.get_f64(row, 7) ?? { return Err(StoreErr.Corrupt("missing search rank")) }
     let matches = Vec[SearchMatch].create()
-    let snippet = unmark(excerpt, open, close, matches) catch |error| {
+    let snippet = unmark(excerpt, open, close, matches) catch error {
         matches.destroy()
         return Err(error)
     }
@@ -257,7 +257,7 @@ fn unmark(excerpt: String, open: String, close: String, matches: Vec[SearchMatch
     let mut offset = 0
     while let Some(start) = find_byte_offset(excerpt, open, pos) {
         let from = start + open.len
-        let end = find_byte_offset(excerpt, close, from) orelse { return Err(StoreErr.Corrupt("unterminated search highlight")) }
+        let end = find_byte_offset(excerpt, close, from) ?? { return Err(StoreErr.Corrupt("unterminated search highlight")) }
         parts.push(byte_slice(excerpt, pos, start))
         parts.push(byte_slice(excerpt, from, end))
         offset += start - pos

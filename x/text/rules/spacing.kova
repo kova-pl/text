@@ -48,7 +48,7 @@ pub fn cjk_latin_spacing(text: String) -> Vec[TextEdit] {
     let mut left = 0
     let mut index = 1
     while index < boundaries.len() {
-        let end = boundaries.get(index) orelse { break }
+        let end = boundaries.get(index) ?? { break }
         let right = spacing_script(text, start, end)
         if (left == SPACING_CJK && right == SPACING_LATIN) ||
         (left == SPACING_LATIN && right == SPACING_CJK) {

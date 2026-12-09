@@ -50,7 +50,7 @@ fn crc32_str_bytes(bytes: Bytes) -> u32 {
     let mut crc: u32 = 0xffffffff
     let mut pos = 0
     while pos < bytes.len() {
-        crc ^= (bytes.at(pos) orelse 0) as u32
+        crc ^= (bytes.at(pos) ?? 0) as u32
         let mut bit = 0
         while bit < 8 {
             let low = crc & 1
@@ -84,7 +84,7 @@ fn expect_publication_sync_failure(width: i64, count: i64) -> void {
         let mut path = relative
         let mut remaining = count
         while remaining > 0 {
-            directory.fs.remove(path) catch |_| {}
+            directory.fs.remove(path) catch {}
             remaining -= 1
             path = path_dirname(path)
         }
@@ -101,14 +101,16 @@ fn expect_publication_sync_failure(width: i64, count: i64) -> void {
 }
 
 @cfg(target_os: "macos")
-test "backup and restore report generation directory sync failures" {
+@test("backup and restore report generation directory sync failures")
+fn __test_tests_store_backup_test_0_7() -> void {
     // MAXPATHLEN is 1024: the destination root is openable, but appending
     // the generated directory name makes the fsync path too long.
     expect_publication_sync_failure(240, 4)
 }
 
 @cfg(target_os: "linux")
-test "backup and restore report generation directory sync failures" {
+@test("backup and restore report generation directory sync failures")
+fn __test_tests_store_backup_test_0_8() -> void {
     // PATH_MAX is 4096: the destination root is openable, but appending the
     // generated directory name makes the fsync path too long.
     expect_publication_sync_failure(250, 16)
@@ -153,7 +155,7 @@ fn verify_document_depth_limit() {
         defer raw.destroy()
         let copy = path_join(directory.name, "depth-copy.sqlite")
         require_ok(directory.fs.write_bytes_atomic(copy, raw))
-        defer directory.fs.remove(copy) catch |_| {}
+        defer directory.fs.remove(copy) catch {}
         let editor = require(SqliteDb.open(directory.path("depth-copy.sqlite")))
         let lookup = Vec[SqliteValue].create()
         defer lookup.destroy()
@@ -171,7 +173,7 @@ fn verify_document_depth_limit() {
         params.push(SqliteValue.Int((MAX_DOCUMENT_DEPTH + 1) as i64))
         params.push(SqliteValue.Int(MAX_DOCUMENT_DEPTH as i64))
         params.push(SqliteValue.Blob(child))
-        require(editor.exec_params("INSERT INTO blocks(note_id,block_id,parent_id,payload,plain_text,attributes) " ++
+        require(editor.exec_params("INSERT INTO blocks(note_id,block_id,parent_id,payload,plain_text,attributes) " +
             "VALUES (?1,?2,?3,?4,'child','')", params))
 
         let leaf_payload = block_with_child(payload, deepest)
@@ -197,7 +199,7 @@ fn verify_document_depth_limit() {
         require_ok(corrupt.append_bytes(changed))
         let corrupt_path = path_join(directory.name, "deep.ktext")
         require_ok(directory.fs.write_bytes_atomic(corrupt_path, corrupt))
-        defer directory.fs.remove(corrupt_path) catch |_| {}
+        defer directory.fs.remove(corrupt_path) catch {}
         expect_corrupt(verify_store(directory.path("depth-copy.sqlite")))
         expect_corrupt(verify_backup(directory.path("deep.ktext"), directory.path(".")))
         expect_corrupt(restore_backup(directory.path("deep.ktext"), directory.path(".")))
@@ -294,7 +296,7 @@ fn verify_corruption_detection() {
     let editor = require(SqliteDb.open(path))
     defer require_ok(editor.close())
 
-    require(editor.exec("INSERT INTO block_fts(block_fts,rowid,plain_text,attributes) " ++
+    require(editor.exec("INSERT INTO block_fts(block_fts,rowid,plain_text,attributes) " +
         "SELECT 'delete',entry_id,plain_text,attributes FROM blocks"))
     expect_corrupt(store.backup(directory.path(".")))
     require(editor.exec("INSERT INTO block_fts(block_fts) VALUES ('rebuild')"))
@@ -361,11 +363,16 @@ fn verify_automatic_backups() {
     assert_eq(report.intent_seq, 4)
 }
 
-test "document depth limit is shared by writes, verification, and restore" { verify_document_depth_limit() }
-test "online backup sees committed WAL data and restores an independent notebook" { verify_online_backup() }
-test "tampered envelopes are rejected before any recovered database is published" { verify_tampered_backups() }
-test "verification rejects logical document corruption and FTS drift" { verify_corruption_detection() }
-test "automatic backups use committed intent cadence and report failures separately" { verify_automatic_backups() }
+@test("document depth limit is shared by writes, verification, and restore")
+fn __test_tests_store_backup_test_0_9() -> void { verify_document_depth_limit() }
+@test("online backup sees committed WAL data and restores an independent notebook")
+fn __test_tests_store_backup_test_0_10() -> void { verify_online_backup() }
+@test("tampered envelopes are rejected before any recovered database is published")
+fn __test_tests_store_backup_test_0_11() -> void { verify_tampered_backups() }
+@test("verification rejects logical document corruption and FTS drift")
+fn __test_tests_store_backup_test_0_12() -> void { verify_corruption_detection() }
+@test("automatic backups use committed intent cadence and report failures separately")
+fn __test_tests_store_backup_test_0_13() -> void { verify_automatic_backups() }
 
 fn main() {
     verify_document_depth_limit()

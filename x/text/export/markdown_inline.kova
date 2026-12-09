@@ -67,7 +67,7 @@ fn escape_markdown_text(text: String, destination: bool, leading_spaces: bool, t
         } else if byte == 92 || (!destination && (byte == 42 || byte == 95 || byte == 96 ||
             byte == 126 || byte == 36 || byte == 91 || byte == 93 || byte == 35 || byte == 61)) {
             parts.push(raw_slice(text, start, offset))
-            parts.push("\\" ++ raw_slice(text, offset, offset + 1))
+            parts.push("\\" + raw_slice(text, offset, offset + 1))
             start = offset + 1
         }
         offset += 1
@@ -85,7 +85,7 @@ fn markdown_destination(text: String) -> String {
         let byte = at_byte(clean, offset)
         if byte <= 32 || byte == 40 || byte == 41 || byte == 60 || byte == 62 ||
             byte == 38 || byte == 92 || byte == 124 {
-            return "<" ++ markdown_escape(clean, true) ++ ">"
+            return "<" + markdown_escape(clean, true) + ">"
         }
         offset += 1
     }
@@ -123,12 +123,12 @@ fn inline_html_text(text: String) -> String {
 
 fn markdown_code(text: String) -> String {
     // Markdown code spans fold physical line breaks.
-    if contains(text, "\n") || contains(text, "\r") { return CODE_HTML_OPEN ++ inline_html_text(text) ++ CODE_HTML_CLOSE }
+    if contains(text, "\n") || contains(text, "\r") { return CODE_HTML_OPEN + inline_html_text(text) + CODE_HTML_CLOSE }
     let fence = repeat("`", longest_run(text, 96) + 1)
     let boundary = at_byte(text, 0) == 96 || at_byte(text, text.len - 1) == 96 ||
         (at_byte(text, 0) == 32 && at_byte(text, text.len - 1) == 32 && trim_horizontal(text) != "")
     let pad = if boundary { " " } else { "" }
-    return fence ++ pad ++ text ++ pad ++ fence
+    return fence + pad + text + pad + fence
 }
 
 fn can_delimit_math(text: String) -> bool {
@@ -146,12 +146,12 @@ fn can_delimit_math(text: String) -> bool {
 fn markdown_math(text: String, table: bool, code: bool) -> String {
     if !code && can_delimit_math(text) {
         let body = if table { escape_table_pipes(text) } else { text }
-        return "$" ++ body ++ "$"
+        return "$" + body + "$"
     }
     // Escape text in inline HTML when dollar delimiters cannot carry it safely.
     let body = inline_html_text(text)
-    let contents = if code { CODE_HTML_OPEN ++ body ++ CODE_HTML_CLOSE } else { body }
-    return MATH_HTML_OPEN ++ contents ++ MATH_HTML_CLOSE
+    let contents = if code { CODE_HTML_OPEN + body + CODE_HTML_CLOSE } else { body }
+    return MATH_HTML_OPEN + contents + MATH_HTML_CLOSE
 }
 
 fn tag_character(byte: i64) -> bool {
@@ -173,23 +173,23 @@ fn render_markdown_span(span: InlineSpan, table: bool, first: bool, last: bool) 
     let mut body = if marks.contains(Mark.InlineMath) { markdown_math(text, table, code) }
         else if code { if table { escape_table_pipes(markdown_code(text)) } else { markdown_code(text) } }
         else { plain }
-    if marks.contains(Mark.Highlight) { body = "==" ++ body ++ "==" }
-    if marks.contains(Mark.Strike) { body = "~~" ++ body ++ "~~" }
-    if marks.contains(Mark.Italic) { body = "_" ++ body ++ "_" }
-    if marks.contains(Mark.Bold) { body = "**" ++ body ++ "**" }
+    if marks.contains(Mark.Highlight) { body = "==" + body + "==" }
+    if marks.contains(Mark.Strike) { body = "~~" + body + "~~" }
+    if marks.contains(Mark.Italic) { body = "_" + body + "_" }
+    if marks.contains(Mark.Bold) { body = "**" + body + "**" }
     let tags = marks.tags()
     defer tags.destroy()
     for tag in tags {
-        if body == plain && text == "#" ++ tag &&
+        if body == plain && text == "#" + tag &&
             tag.len > 0 && tag_end(tag, 0) == tag.len {
             body = text
         } else {
-            body = "#[" ++ body ++ "](" ++ markdown_destination(tag) ++ ")"
+            body = "#[" + body + "](" + markdown_destination(tag) + ")"
         }
     }
     let links = marks.links()
     defer links.destroy()
-    for url in links { body = "[" ++ body ++ "](" ++ markdown_destination(url) ++ ")" }
+    for url in links { body = "[" + body + "](" + markdown_destination(url) + ")" }
     return body
 }
 
@@ -199,7 +199,7 @@ fn render_markdown_inline(content: InlineContent, table: bool) -> String {
     let mut index = 0
     let mut previous = ""
     while index < content.span_count() {
-        let span = content.span(index) orelse { break }
+        let span = content.span(index) ?? { break }
         let body = render_markdown_span(span, table, index == 0, index + 1 == content.span_count())
         // Keep independently marked runs lexically distinct at their boundary.
         let first = at_byte(body, 0)
@@ -277,7 +277,7 @@ fn scalar_text(code: i64) -> String {
             }
             keel_buf_push_byte(buffer, 128 | (code & 63))
         }
-        return keel_buf_as_str(buffer) ++ ""
+        return keel_buf_as_str(buffer) + ""
     }
 }
 
@@ -399,7 +399,7 @@ fn link_encloses_math(text: String, open: i64, start: i64, end: i64, visits: Vec
         opaque_start: start,
         opaque_end: end,
     }
-    let label = scan.resource_probe(text, open, visits) orelse { return false }
+    let label = scan.resource_probe(text, open, visits) ?? { return false }
     return label.label_end > end
 }
 
@@ -456,7 +456,7 @@ impl InlineScan {
             if open == 91 && byte == 96 {
                 let run = byte_run(text, offset, 96)
                 let end = self.closing_probe(text, offset + run, 96, run, visits)
-                offset = (end orelse offset) + run
+                offset = (end ?? offset) + run
                 continue
             }
             if open == 91 && byte == 36 {
@@ -513,7 +513,7 @@ impl InlineScan {
     }
 
     fn resource_probe(mut self, text: String, open: i64, visits: Vec[i64]) -> Option[ResourceLabel] {
-        let label_end = self.paired(text, open, 91, 93, visits) orelse { return None }
+        let label_end = self.paired(text, open, 91, 93, visits) ?? { return None }
         if at_byte(text, label_end + 1) != 40 { return None }
         let mut start = label_end + 2
         while horizontal_space_byte(at_byte(text, start)) { start += 1 }
@@ -530,7 +530,7 @@ impl InlineScan {
             if at_byte(text, end) != 62 { return None }
             finish = end + 1
         } else {
-            let close = self.paired(text, label_end + 1, 40, 41, visits) orelse { return None }
+            let close = self.paired(text, label_end + 1, 40, 41, visits) ?? { return None }
             while end < close && !horizontal_space_byte(at_byte(text, end)) && at_byte(text, end) != 10 { end += 1 }
             finish = end
         }
@@ -539,7 +539,7 @@ impl InlineScan {
         let quote = at_byte(text, finish)
         if finish > end && (quote == 34 || quote == 39 || quote == 40) {
             let close_quote = if quote == 40 { 41 } else { quote }
-            finish = self.paired(text, finish, if quote == close_quote { -1 } else { quote }, close_quote, visits) orelse { return None }
+            finish = self.paired(text, finish, if quote == close_quote { -1 } else { quote }, close_quote, visits) ?? { return None }
             finish += 1
             while horizontal_space_byte(at_byte(text, finish)) { finish += 1 }
         }

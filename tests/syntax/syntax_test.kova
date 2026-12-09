@@ -15,12 +15,12 @@ fn check_span(span: TokenSpan, start: i64, end: i64, group: HighlightGroup) {
 }
 
 fn check_token(line: LineTokens, source: String, text: String, group: HighlightGroup) {
-    let start = find_byte_offset(source, text, 0) orelse {
+    let start = find_byte_offset(source, text, 0) ?? {
         assert_msg(false, "expected text missing from line")
         return
     }
     for index in 0..line.len() {
-        let span = line.token(index) orelse { assert_msg(false, "token missing"); return }
+        let span = line.token(index) ?? { assert_msg(false, "token missing"); return }
         if span.byte_start == start {
             check_span(span, start, start + byte_len(text), group)
             return
@@ -32,7 +32,7 @@ fn check_token(line: LineTokens, source: String, text: String, group: HighlightG
 fn check_partition(line: LineTokens, source: String) {
     let mut last = 0
     for index in 0..line.len() {
-        let span = line.token(index) orelse { assert_msg(false, "token missing"); return }
+        let span = line.token(index) ?? { assert_msg(false, "token missing"); return }
         assert_eq(span.byte_start, last)
         assert_msg(span.byte_end > span.byte_start, "empty span")
         let next = byte_at(source, span.byte_end)
@@ -43,7 +43,7 @@ fn check_partition(line: LineTokens, source: String) {
 }
 
 fn check_group(language: Language, source: String, text: String, group: HighlightGroup) {
-    let line = lex_line(language, source, LineLexState.initial()) orelse {
+    let line = lex_line(language, source, LineLexState.initial()) ?? {
         assert_msg(false, "lex allocation failed")
         return
     }
@@ -63,12 +63,12 @@ fn check_cache(cache: LineLexCache, language: Language, lines: []String) {
     assert_eq(cache.line_count(), lines.len)
     let mut state = LineLexState.initial()
     for index in 0..lines.len {
-        let fresh = lex_line(language, lines[index], state) orelse {
+        let fresh = lex_line(language, lines[index], state) ?? {
             assert_msg(false, "lex allocation failed")
             return
         }
         defer fresh.destroy()
-        let cached = cache.out_state(index) orelse { assert_msg(
+        let cached = cache.out_state(index) ?? { assert_msg(
             false,
             "cached state missing",
         ); return }
@@ -76,11 +76,11 @@ fn check_cache(cache: LineLexCache, language: Language, lines: []String) {
         check_partition(fresh, lines[index])
         assert_eq(cache.token_count(index), fresh.len())
         for token in 0..fresh.len() {
-            let expected = fresh.token(token) orelse { assert_msg(false, "token missing"); return }
+            let expected = fresh.token(token) ?? { assert_msg(false, "token missing"); return }
             let actual = cache.token(
                 index,
                 token,
-            ) orelse { assert_msg(false, "token missing"); return }
+            ) ?? { assert_msg(false, "token missing"); return }
             check_span(actual, expected.byte_start, expected.byte_end, expected.group)
         }
         state = fresh.out_state
@@ -90,7 +90,7 @@ fn check_cache(cache: LineLexCache, language: Language, lines: []String) {
 fn test_keel_and_json() {
     let keel = "pub fn 求和(x: i64) -> i64 { return x + 0x2a } // 설명"
     let initial = LineLexState.initial()
-    let line = lex_line(Language.Keel, keel, initial) orelse {
+    let line = lex_line(Language.Keel, keel, initial) ?? {
         assert_msg(false, "lex allocation failed")
         return
     }
@@ -103,12 +103,12 @@ fn test_keel_and_json() {
     check_token(line, keel, "+", HighlightGroup.Operator)
     check_token(line, keel, "0x2a", HighlightGroup.Number)
     check_token(line, keel, "// 설명", HighlightGroup.Comment)
-    let name = line.token(4) orelse { assert_msg(false, "token missing"); return }
+    let name = line.token(4) ?? { assert_msg(false, "token missing"); return }
     check_span(name, 7, 13, HighlightGroup.Fn)
     check_group(Language.Keel, "let title = f\"value {count + 1}\"", "1", HighlightGroup.Number)
 
     let json = "{\"名\":\"界🙂\", \"escape\":\"é\\u4E16\", \"value\":-12.5e+2, \"ok\":true}"
-    let data = lex_line(Language.Json, json, initial) orelse {
+    let data = lex_line(Language.Json, json, initial) ?? {
         assert_msg(false, "lex allocation failed")
         return
     }
@@ -130,7 +130,7 @@ fn test_keel_and_json() {
 fn test_typescript() {
     let initial = LineLexState.initial()
     let start = "const café: string = `outer ${ { x: `inner ${"
-    let open = lex_line(Language.TypeScript, start, initial) orelse {
+    let open = lex_line(Language.TypeScript, start, initial) ?? {
         assert_msg(false, "lex allocation failed")
         return
     }
@@ -144,7 +144,7 @@ fn test_typescript() {
     assert_eq(open.out_state.interpolation_depth(), 2)
 
     let finish = "call(12)}` }.x } end`; // note"
-    let closed = lex_line(Language.TypeScript, finish, open.out_state) orelse {
+    let closed = lex_line(Language.TypeScript, finish, open.out_state) ?? {
         assert_msg(false, "lex allocation failed")
         return
     }
@@ -158,7 +158,7 @@ fn test_typescript() {
     assert_msg(closed.out_state.same(initial), "template state did not reset")
 
     let regex_source = "const check = `${/[{]/.test(value)}`;"
-    let regex = lex_line(Language.TypeScript, regex_source, initial) orelse {
+    let regex = lex_line(Language.TypeScript, regex_source, initial) ?? {
         assert_msg(false, "lex allocation failed")
         return
     }
@@ -169,7 +169,7 @@ fn test_typescript() {
     assert_msg(regex.out_state.same(initial), "regex template state did not reset")
 
     for source in ["`${++ /[{]/.lastIndex}`", "`${-- /[{]/.lastIndex}`"] {
-        let prefix = lex_line(Language.TypeScript, source, initial) orelse {
+        let prefix = lex_line(Language.TypeScript, source, initial) ?? {
             assert_msg(false, "lex allocation failed")
             return
         }
@@ -181,7 +181,7 @@ fn test_typescript() {
     }
 
     for source in ["const s = `${i++ / 2} / suffix`;", "const s = `${i-- / 2} / suffix`;"] {
-        let division = lex_line(Language.TypeScript, source, initial) orelse {
+        let division = lex_line(Language.TypeScript, source, initial) ?? {
             assert_msg(false, "lex allocation failed")
             return
         }
@@ -194,7 +194,7 @@ fn test_typescript() {
     }
 
     let gap_source = "`${i++ /* gap */ / 2} / suffix`"
-    let gap = lex_line(Language.TypeScript, gap_source, initial) orelse {
+    let gap = lex_line(Language.TypeScript, gap_source, initial) ?? {
         assert_msg(false, "lex allocation failed")
         return
     }
@@ -209,7 +209,7 @@ fn test_typescript() {
         check_group(Language.TypeScript, source, "/[{]/", HighlightGroup.String)
     }
 
-    let quote = lex_line(Language.TypeScript, "const path = \"part\\", initial) orelse {
+    let quote = lex_line(Language.TypeScript, "const path = \"part\\", initial) ?? {
         assert_msg(false, "lex allocation failed")
         return
     }
@@ -218,7 +218,7 @@ fn test_typescript() {
         quote.out_state.in_multiline_string(),
         "escaped newline did not leave the quote open",
     )
-    let continued = lex_line(Language.TypeScript, "end\";", quote.out_state) orelse {
+    let continued = lex_line(Language.TypeScript, "end\";", quote.out_state) ?? {
         assert_msg(false, "lex allocation failed")
         return
     }
@@ -230,7 +230,7 @@ fn test_typescript() {
     let cache = LineLexCache.create(
         Language.TypeScript,
         [template, "text${1}", "end`", "after()"],
-    ) orelse {
+    ) ?? {
         assert_msg(false, "cache allocation failed")
         return
     }
@@ -248,34 +248,34 @@ fn test_typescript() {
 fn test_typescript_multiline_division() {
     let start = "`${i++ /* gap"
     let finish = "*/ / 2 /[key].lastIndex} end`"
-    let cache = LineLexCache.create(Language.TypeScript, [start, finish]) orelse {
+    let cache = LineLexCache.create(Language.TypeScript, [start, finish]) ?? {
         assert_msg(false, "cache allocation failed")
         return
     }
     defer cache.destroy()
-    let slash = cache.token(1, 2) orelse { assert_msg(false, "division slash missing"); return }
+    let slash = cache.token(1, 2) ?? { assert_msg(false, "division slash missing"); return }
     check_span(slash, 3, 4, HighlightGroup.Operator)
 
     check_edit(relex_edit(cache, 0, 1, ["`${++ /* gap"]), 0, 2, 2)
-    let regex = cache.token(1, 2) orelse { assert_msg(false, "regex token missing"); return }
+    let regex = cache.token(1, 2) ?? { assert_msg(false, "regex token missing"); return }
     check_span(regex, 3, 8, HighlightGroup.String)
 
     let prefix_line = "++ /[{]/.lastIndex })()}`"
     check_edit(relex_edit(cache, 0, 2, ["`${(() => { i", prefix_line]), 0, 2, 2)
-    let prefix_regex = cache.token(1, 2) orelse { assert_msg(false, "regex token missing"); return }
+    let prefix_regex = cache.token(1, 2) ?? { assert_msg(false, "regex token missing"); return }
     check_span(prefix_regex, 3, 8, HighlightGroup.String)
 }
 
 fn test_typescript_regex_after_block() {
     let initial = LineLexState.initial()
     let start = "const check = `${(() => { if (ok) {}"
-    let opened = lex_line(Language.TypeScript, start, initial) orelse {
+    let opened = lex_line(Language.TypeScript, start, initial) ?? {
         assert_msg(false, "lex allocation failed")
         return
     }
     defer opened.destroy()
     let finish = "  /[{]/.test(value); })()} end`;"
-    let closed = lex_line(Language.TypeScript, finish, opened.out_state) orelse {
+    let closed = lex_line(Language.TypeScript, finish, opened.out_state) ?? {
         assert_msg(false, "lex allocation failed")
         return
     }
@@ -306,14 +306,14 @@ fn test_python_and_sql() {
 
     let initial = LineLexState.initial()
     let source = "note = r\"\"\"first line"
-    let opened = lex_line(Language.Python, source, initial) orelse {
+    let opened = lex_line(Language.Python, source, initial) ?? {
         assert_msg(false, "lex allocation failed")
         return
     }
     defer opened.destroy()
     assert_msg(opened.out_state.in_multiline_string(), "Python raw triple quote did not open")
     let finish = "第二行\"\"\"; n = 7"
-    let closed = lex_line(Language.Python, finish, opened.out_state) orelse {
+    let closed = lex_line(Language.Python, finish, opened.out_state) ?? {
         assert_msg(false, "lex allocation failed")
         return
     }
@@ -324,7 +324,7 @@ fn test_python_and_sql() {
     assert_msg(closed.out_state.same(initial), "Python triple quote state did not reset")
 
     let raw_source = "note = r'ends\\"
-    let raw = lex_line(Language.Python, raw_source, initial) orelse {
+    let raw = lex_line(Language.Python, raw_source, initial) ?? {
         assert_msg(false, "lex allocation failed")
         return
     }
@@ -332,7 +332,7 @@ fn test_python_and_sql() {
     check_token(raw, raw_source, "r'ends\\", HighlightGroup.String)
     assert_msg(raw.out_state.in_multiline_string(), "Python raw string did not continue")
     let raw_finish = "next'; tail()"
-    let raw_closed = lex_line(Language.Python, raw_finish, raw.out_state) orelse {
+    let raw_closed = lex_line(Language.Python, raw_finish, raw.out_state) ?? {
         assert_msg(false, "lex allocation failed")
         return
     }
@@ -343,7 +343,7 @@ fn test_python_and_sql() {
     assert_msg(raw_closed.out_state.same(initial), "Python raw string did not close")
 
     let sql = "SeLeCt count(\"名\") FROM t WHERE value = 'it''s' AND n >= 1.25 -- row"
-    let query = lex_line(Language.Sql, sql, initial) orelse {
+    let query = lex_line(Language.Sql, sql, initial) ?? {
         assert_msg(false, "lex allocation failed")
         return
     }
@@ -357,14 +357,14 @@ fn test_python_and_sql() {
     check_token(query, sql, "1.25", HighlightGroup.Number)
     check_token(query, sql, "-- row", HighlightGroup.Comment)
 
-    let dollar = lex_line(Language.Sql, "SELECT $body$begin", initial) orelse {
+    let dollar = lex_line(Language.Sql, "SELECT $body$begin", initial) ?? {
         assert_msg(false, "lex allocation failed")
         return
     }
     defer dollar.destroy()
     assert_msg(dollar.out_state.in_multiline_string(), "SQL dollar quote did not open")
     let tail = "middle $$ end$body$; COMMIT"
-    let done = lex_line(Language.Sql, tail, dollar.out_state) orelse {
+    let done = lex_line(Language.Sql, tail, dollar.out_state) ?? {
         assert_msg(false, "lex allocation failed")
         return
     }
@@ -375,7 +375,7 @@ fn test_python_and_sql() {
     assert_msg(done.out_state.same(initial), "SQL dollar quote state did not reset")
 
     let identifier = "SELECT col$tag$ FROM t"
-    let named = lex_line(Language.Sql, identifier, initial) orelse {
+    let named = lex_line(Language.Sql, identifier, initial) ?? {
         assert_msg(false, "lex allocation failed")
         return
     }
@@ -418,7 +418,7 @@ fn test_other_grammars() {
     check_group(Language.Markdown, "<em title=\"note\">", "em", HighlightGroup.Tag)
     check_group(Language.Markdown, "<em title=\"note\">", "title", HighlightGroup.Attribute)
     let inline_source = "```foo```"
-    let inline = lex_line(Language.Markdown, inline_source, LineLexState.initial()) orelse {
+    let inline = lex_line(Language.Markdown, inline_source, LineLexState.initial()) ?? {
         assert_msg(false, "lex allocation failed")
         return
     }
@@ -438,14 +438,14 @@ fn test_other_grammars() {
     let yaml = LineLexCache.create(
         Language.Yaml,
         ["note: |", "  stays # text", "next: false"],
-    ) orelse {
+    ) ?? {
         assert_msg(false, "cache allocation failed")
         return
     }
     defer yaml.destroy()
-    let literal = yaml.token(1, 0) orelse { assert_msg(false, "token missing"); return }
+    let literal = yaml.token(1, 0) ?? { assert_msg(false, "token missing"); return }
     check_span(literal, 0, 14, HighlightGroup.String)
-    let state = yaml.out_state(2) orelse { assert_msg(false, "cached state missing"); return }
+    let state = yaml.out_state(2) ?? { assert_msg(false, "cached state missing"); return }
     assert_msg(state.same(LineLexState.initial()), "dedent did not close YAML scalar")
 
     let compact = LineLexCache.create(
@@ -459,20 +459,20 @@ fn test_other_grammars() {
             "      inferred",
             "    sibling2: false",
         ],
-    ) orelse {
+    ) ?? {
         assert_msg(false, "cache allocation failed")
         return
     }
     defer compact.destroy()
-    let explicit = compact.token(2, 0) orelse { assert_msg(false, "token missing"); return }
+    let explicit = compact.token(2, 0) ?? { assert_msg(false, "token missing"); return }
     check_span(explicit, 0, 14, HighlightGroup.String)
-    let sibling = compact.token(3, 1) orelse { assert_msg(false, "token missing"); return }
+    let sibling = compact.token(3, 1) ?? { assert_msg(false, "token missing"); return }
     check_span(sibling, 4, 11, HighlightGroup.Property)
-    let inferred = compact.token(5, 0) orelse { assert_msg(false, "token missing"); return }
+    let inferred = compact.token(5, 0) ?? { assert_msg(false, "token missing"); return }
     check_span(inferred, 0, 14, HighlightGroup.String)
-    let sibling2 = compact.token(6, 1) orelse { assert_msg(false, "token missing"); return }
+    let sibling2 = compact.token(6, 1) ?? { assert_msg(false, "token missing"); return }
     check_span(sibling2, 4, 12, HighlightGroup.Property)
-    let compact_state = compact.out_state(6) orelse {
+    let compact_state = compact.out_state(6) ?? {
         assert_msg(false, "cached state missing")
         return
     }
@@ -484,12 +484,12 @@ fn test_comment_and_raw_edits() {
     let cache = LineLexCache.create(
         rust,
         ["let pre = 0", "/* outer", "/* inner", "*/ end inner", "*/ fn ready() {}", "let tail = 1"],
-    ) orelse {
+    ) ?? {
         assert_msg(false, "cache allocation failed")
         return
     }
     defer cache.destroy()
-    let nested = cache.out_state(2) orelse { assert_msg(false, "cached state missing"); return }
+    let nested = cache.out_state(2) ?? { assert_msg(false, "cached state missing"); return }
     assert_eq(nested.block_comment_depth(), 2)
     check_edit(relex_edit(cache, 1, 1, ["/* longer outer"]), 1, 2, 1)
     check_edit(relex_edit(cache, 2, 1, ["still outer"]), 2, 5, 3)
@@ -509,12 +509,12 @@ fn test_comment_and_raw_edits() {
     let raw = LineLexCache.create(
         rust,
         ["let raw = r#\"start", "中間", "\"##; let end = 1", "tail()"],
-    ) orelse {
+    ) ?? {
         assert_msg(false, "cache allocation failed")
         return
     }
     defer raw.destroy()
-    let open = raw.out_state(1) orelse { assert_msg(false, "cached state missing"); return }
+    let open = raw.out_state(1) ?? { assert_msg(false, "cached state missing"); return }
     assert_msg(open.in_multiline_string(), "Rust raw string did not propagate")
     check_edit(relex_edit(raw, 0, 1, ["let raw = r##\"start"]), 0, 3, 3)
     check_cache(raw, rust, ["let raw = r##\"start", "中間", "\"##; let end = 1", "tail()"])
@@ -527,7 +527,7 @@ fn test_splice_and_repaint() {
     let cache = LineLexCache.create(
         keel,
         ["/*", "mark", "*/", "let tail = 0", "fn last() {}"],
-    ) orelse {
+    ) ?? {
         assert_msg(false, "cache allocation failed")
         return
     }
@@ -558,7 +558,7 @@ fn test_splice_and_repaint() {
     check_edit(relex_edit(cache, 0, 6, []), 0, 0, 0)
     assert_eq(cache.line_count(), 0)
 
-    let md = LineLexCache.create(Language.Markdown, ["~~~", "content", "~~~~", "tail"]) orelse {
+    let md = LineLexCache.create(Language.Markdown, ["~~~", "content", "~~~~", "tail"]) ?? {
         assert_msg(false, "cache allocation failed")
         return
     }
@@ -570,14 +570,14 @@ fn test_splice_and_repaint() {
 }
 
 fn test_owned_cache() {
-    let cache = LineLexCache.create(Language.Keel, []) orelse {
+    let cache = LineLexCache.create(Language.Keel, []) ?? {
         assert_msg(false, "cache allocation failed")
         return
     }
     defer cache.destroy()
     let arena = ArenaMgr.create(4096)
     with (mem: arena) {
-        let text = "const retained_value = \"" ++ "字🙂\""
+        let text = "const retained_value = \"" + "字🙂\""
         check_edit(relex_edit(cache, 0, 0, ["// header", text]), 0, 2, 2)
     }
     arena.destroy()
@@ -585,15 +585,24 @@ fn test_owned_cache() {
     check_cache(cache, Language.Keel, ["/*", "const retained_value = \"字🙂\""])
 }
 
-test "Keel and JSON byte spans" { test_keel_and_json() }
-test "TypeScript interpolation state" { test_typescript() }
-test "TypeScript slash context across multiline comments" { test_typescript_multiline_division() }
-test "TypeScript regex after an interpolation block" { test_typescript_regex_after_block() }
-test "Python and SQL tokenization" { test_python_and_sql() }
-test "grammar aliases and fallback" { test_other_grammars() }
-test "comment and raw string edit propagation" { test_comment_and_raw_edits() }
-test "cache splicing and minimal repaint" { test_splice_and_repaint() }
-test "cache owns its text outside the caller memory scope" { test_owned_cache() }
+@test("Keel and JSON byte spans")
+fn __test_tests_syntax_syntax_test_0_53() -> void { test_keel_and_json() }
+@test("TypeScript interpolation state")
+fn __test_tests_syntax_syntax_test_0_54() -> void { test_typescript() }
+@test("TypeScript slash context across multiline comments")
+fn __test_tests_syntax_syntax_test_0_55() -> void { test_typescript_multiline_division() }
+@test("TypeScript regex after an interpolation block")
+fn __test_tests_syntax_syntax_test_0_56() -> void { test_typescript_regex_after_block() }
+@test("Python and SQL tokenization")
+fn __test_tests_syntax_syntax_test_0_57() -> void { test_python_and_sql() }
+@test("grammar aliases and fallback")
+fn __test_tests_syntax_syntax_test_0_58() -> void { test_other_grammars() }
+@test("comment and raw string edit propagation")
+fn __test_tests_syntax_syntax_test_0_59() -> void { test_comment_and_raw_edits() }
+@test("cache splicing and minimal repaint")
+fn __test_tests_syntax_syntax_test_0_60() -> void { test_splice_and_repaint() }
+@test("cache owns its text outside the caller memory scope")
+fn __test_tests_syntax_syntax_test_0_61() -> void { test_owned_cache() }
 
 fn main() {
     test_keel_and_json()

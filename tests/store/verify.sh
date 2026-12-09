@@ -52,9 +52,16 @@ done < <(find "$scratch/project" -type f -name '*.kova' ! -name 'mod.kova' -prin
 
 export TMPDIR="$scratch/tmp"
 export KOVA_CACHE_DIR="$scratch/cache"
+export KEEL_CACHE_DIR="$scratch/cache"
+export KEEL_CGU_COUNT=1
+
+kova_libc_flags=()
+if [[ $(uname -s) == Linux ]]; then
+    kova_libc_flags+=(--libc=gnu)
+fi
 
 cd -- "$scratch/project"
-"$compiler" test tests/store/persistence_test.kova
-"$compiler" test tests/store/search_test.kova
-"$compiler" test tests/store/backup_test.kova
-"$compiler" run tests/store/smoke.kova
+"$compiler" test "${kova_libc_flags[@]}" tests/store/persistence_test.kova
+"$compiler" test "${kova_libc_flags[@]}" tests/store/search_test.kova
+"$compiler" test "${kova_libc_flags[@]}" tests/store/backup_test.kova
+"$compiler" run "${kova_libc_flags[@]}" tests/store/smoke.kova

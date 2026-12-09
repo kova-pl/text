@@ -78,12 +78,12 @@ fn verify_search_pagination() {
     assert_eq(some(first.get(2)).note_id, some(second.get(1)).note_id)
     assert_eq(require_store(store.search(QueryFilter { text: Some(TextQuery.Phrase("same\" OR *")), limit: 1 })).len(), 0)
 
-    let bad = store.search(QueryFilter { text: Some(TextQuery.Fts("same OR (")) }) catch |error| {
+    let bad = store.search(QueryFilter { text: Some(TextQuery.Fts("same OR (")) }) catch error {
         match error { StoreErr.InvalidQuery(_) => {}, _ => { assert_msg(false, "expected typed FTS syntax error") } }
         first
     }
     assert_eq(bad.len(), first.len())
-    let negative = store.search(QueryFilter { offset: -1 }) catch |error| {
+    let negative = store.search(QueryFilter { offset: -1 }) catch error {
         match error { StoreErr.InvalidQuery(_) => {}, _ => { assert_msg(false, "expected pagination error") } }
         first
     }
@@ -134,17 +134,21 @@ fn verify_missing_triggers() {
     match Store.open(path) {
         Err(StoreErr.Corrupt(_)) => {},
         Ok(reopened) => {
-            reopened.close() catch |_| {}
+            reopened.close() catch {}
             assert_msg(false, "reopen rejects a missing FTS trigger")
         },
         Err(_) => { assert_msg(false, "unexpected reopen error") },
     }
 }
 
-test "FTS5 indexes note titles, text, explicit tags, and link attributes" { verify_search_fields() }
-test "search pagination is deterministic and query values are bound" { verify_search_pagination() }
-test "search updates after block replacement, removal, note rename, and deletion" { verify_search_updates() }
-test "missing FTS triggers are rejected on reopen and verification" { verify_missing_triggers() }
+@test("FTS5 indexes note titles, text, explicit tags, and link attributes")
+fn __test_tests_store_search_test_0_4() -> void { verify_search_fields() }
+@test("search pagination is deterministic and query values are bound")
+fn __test_tests_store_search_test_0_5() -> void { verify_search_pagination() }
+@test("search updates after block replacement, removal, note rename, and deletion")
+fn __test_tests_store_search_test_0_6() -> void { verify_search_updates() }
+@test("missing FTS triggers are rejected on reopen and verification")
+fn __test_tests_store_search_test_0_7() -> void { verify_missing_triggers() }
 
 fn main() {
     verify_search_fields()

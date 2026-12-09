@@ -67,7 +67,7 @@ fn hex_word(value: i64) -> String {
     let b = (value >> 8) & 15
     let c = (value >> 4) & 15
     let d = value & 15
-    return alphabet[a..a + 1] ++ alphabet[b..b + 1] ++ alphabet[c..c + 1] ++ alphabet[d..d + 1]
+    return alphabet[a..a + 1] + alphabet[b..b + 1] + alphabet[c..c + 1] + alphabet[d..d + 1]
 }
 
 fn unicode_pdf_string(text: String) -> String {
@@ -96,7 +96,7 @@ fn pdf_octal(byte: i64) -> String {
     let high = byte >> 6
     let middle = (byte >> 3) & 7
     let low = byte & 7
-    return "\\" ++ digits[high..high + 1] ++ digits[middle..middle + 1] ++ digits[low..low + 1]
+    return "\\" + digits[high..high + 1] + digits[middle..middle + 1] + digits[low..low + 1]
 }
 
 // Non-WinAnsi scalars render a placeholder. ActualText retains their Unicode
@@ -133,14 +133,14 @@ fn pdf_literal(text: String) -> (String, bool) {
     return (join_text(parts, ""), replacement_text)
 }
 
-fn pdf_point(x: i64, y: i64) -> String { return fmt_i64(x) ++ " " ++ fmt_i64(y) }
+fn pdf_point(x: i64, y: i64) -> String { return fmt_i64(x) + " " + fmt_i64(y) }
 
 fn pdf_text(text: String, x: i64, y: i64, size: i64, font: PdfFont) -> String {
     let (literal, replacement) = pdf_literal(text)
-    let command = "BT " ++ pdf_font_name(font) ++ " " ++ fmt_i64(size) ++ " Tf " ++ pdf_point(x, y) ++
-        " Td (" ++ literal ++ ") Tj ET\n"
+    let command = "BT " + pdf_font_name(font) + " " + fmt_i64(size) + " Tf " + pdf_point(x, y) +
+        " Td (" + literal + ") Tj ET\n"
     if !replacement { return command }
-    return "/Span << /ActualText " ++ unicode_pdf_string(text) ++ " >> BDC\n" ++ command ++ "EMC\n"
+    return "/Span << /ActualText " + unicode_pdf_string(text) + " >> BDC\n" + command + "EMC\n"
 }
 
 fn pdf_glyph_advance(byte: i64, font: PdfFont) -> i64 {
@@ -207,7 +207,7 @@ struct PdfLayout {
 
 impl PdfLayout {
     fn finish_page(mut self) -> void {
-        self.pages.push("0.5 w\n" ++ join_text(self.current, ""))
+        self.pages.push("0.5 w\n" + join_text(self.current, ""))
         self.current.clear()
         self.cursor = PDF_TOP
     }
@@ -234,7 +234,7 @@ impl PdfLayout {
     }
 
     fn line(self, x0: i64, y0: i64, x1: i64, y1: i64) -> void {
-        self.current.push(pdf_point(x0, y0) ++ " m " ++ pdf_point(x1, y1) ++ " l S\n")
+        self.current.push(pdf_point(x0, y0) + " m " + pdf_point(x1, y1) + " l S\n")
     }
 
     fn rule(mut self, indent: i64) -> void {
@@ -246,7 +246,7 @@ impl PdfLayout {
     fn children(mut self, block: Block, indent: i64) -> void {
         let mut index = 0
         while index < block.child_count() {
-            let child = block.child(index) orelse { break }
+            let child = block.child(index) ?? { break }
             self.block(child, indent)
             index += 1
         }
@@ -256,16 +256,16 @@ impl PdfLayout {
         let count = block.child_count()
         let mut index = 0
         while index < count || (count == 0 && index == 0) {
-            let item = if count == 0 { block } else { block.child(index) orelse { break } }
+            let item = if count == 0 { block } else { block.child(index) ?? { break } }
             let (marker, body) = match kind {
-                BlockKind.OrderedList(start) => (fmt_u64(start as u64 + index as u64) ++ ". ", item.inline()),
+                BlockKind.OrderedList(start) => (fmt_u64(start as u64 + index as u64) + ". ", item.inline()),
                 BlockKind.TaskList(checked) => {
                     let (item_checked, content) = task_item(item, checked)
                     (if item_checked { "[x] " } else { "[ ] " }, content)
                 },
                 _ => ("• ", item.inline()),
             }
-            self.text(marker ++ body.text(), indent, 11, PdfFont.Times)
+            self.text(marker + body.text(), indent, 11, PdfFont.Times)
             if count > 0 { self.children(item, indent + 14) }
             index += 1
         }
@@ -392,22 +392,22 @@ impl PdfWriter {
 
     fn object(mut self, body: String) -> void {
         self.offsets.push(self.size)
-        self.append(fmt_i64(self.offsets.len()) ++ " 0 obj\n" ++ body ++ "\nendobj\n")
+        self.append(fmt_i64(self.offsets.len()) + " 0 obj\n" + body + "\nendobj\n")
     }
 
     fn font(mut self, name: String) -> void {
-        self.object("<< /Type /Font /Subtype /Type1 /BaseFont /" ++ name ++ " /Encoding /WinAnsiEncoding >>")
+        self.object("<< /Type /Font /Subtype /Type1 /BaseFont /" + name + " /Encoding /WinAnsiEncoding >>")
     }
 
     fn finish(mut self) -> String {
         let startxref = self.size
         let count = fmt_i64(self.offsets.len() + 1)
-        self.append("xref\n0 " ++ count ++ "\n0000000000 65535 f \n")
+        self.append("xref\n0 " + count + "\n0000000000 65535 f \n")
         for offset in self.offsets {
             let position = fmt_i64(offset)
-            self.append(repeat("0", 10 - position.len) ++ position ++ " 00000 n \n")
+            self.append(repeat("0", 10 - position.len) + position + " 00000 n \n")
         }
-        self.append("trailer\n<< /Size " ++ count ++ " /Root 1 0 R >>\nstartxref\n" ++ fmt_i64(startxref) ++ "\n%%EOF\n")
+        self.append("trailer\n<< /Size " + count + " /Root 1 0 R >>\nstartxref\n" + fmt_i64(startxref) + "\n%%EOF\n")
         return join_text(self.parts, "")
     }
 }
@@ -424,10 +424,10 @@ fn pdf_write(pages: Vec[String]) -> String {
     defer kids.destroy()
     let mut index = 0
     while index < pages.len() {
-        kids.push(fmt_i64(PDF_FIRST_PAGE + 2 * index) ++ " 0 R")
+        kids.push(fmt_i64(PDF_FIRST_PAGE + 2 * index) + " 0 R")
         index += 1
     }
-    writer.object("<< /Type /Pages /Kids [" ++ join_text(kids, " ") ++ "] /Count " ++ fmt_i64(pages.len()) ++ " >>")
+    writer.object("<< /Type /Pages /Kids [" + join_text(kids, " ") + "] /Count " + fmt_i64(pages.len()) + " >>")
     writer.font("Helvetica")
     writer.font("Courier")
     writer.font("Times-Roman")
@@ -435,10 +435,10 @@ fn pdf_write(pages: Vec[String]) -> String {
     index = 0
     while index < pages.len() {
         let content = fmt_i64(PDF_FIRST_PAGE + 2 * index + 1)
-        writer.object("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 " ++ pdf_point(PDF_WIDTH, PDF_HEIGHT) ++ "]\n" ++
-            "/Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R /F4 6 0 R >> >> /Contents " ++ content ++ " 0 R >>")
+        writer.object("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 " + pdf_point(PDF_WIDTH, PDF_HEIGHT) + "]\n" +
+            "/Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R /F4 6 0 R >> >> /Contents " + content + " 0 R >>")
         let stream = pages[index]
-        writer.object("<< /Length " ++ fmt_i64(stream.len) ++ " >>\nstream\n" ++ stream ++ "\nendstream")
+        writer.object("<< /Length " + fmt_i64(stream.len) + " >>\nstream\n" + stream + "\nendstream")
         index += 1
     }
     return writer.finish()
@@ -453,7 +453,7 @@ pub fn export_pdf(document: Document) -> String {
     let mut layout = PdfLayout { pages: pages, current: current, cursor: PDF_TOP }
     let mut index = 0
     while index < document.root_count() {
-        let block = document.root(index) orelse { break }
+        let block = document.root(index) ?? { break }
         if !is_frontmatter_block(block) { layout.block(block, 0) }
         index += 1
     }
