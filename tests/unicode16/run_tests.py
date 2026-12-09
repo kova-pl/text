@@ -848,7 +848,8 @@ int main(void)
         differences: list[str] = []
         for generator_relative, output_relative in comparisons:
             source_generator = core_root / generator_relative
-            source_table = core_root / output_relative
+            kova_cand = core_root / output_relative.with_suffix(".kova")
+            source_table = kova_cand if kova_cand.is_file() else (core_root / output_relative)
             if not source_generator.is_file() or not source_table.is_file():
                 self.fail(f"core checkout is missing {generator_relative} or {output_relative}")
 

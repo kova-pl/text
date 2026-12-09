@@ -1,0 +1,63 @@
+//! Insert a space between adjacent CJK and Latin text at grapheme boundaries.
+
+package x.text.rules
+
+import grapheme
+import spacing_data
+import unicode
+
+import std.collections.{Vec}
+
+const SPACING_CJK = 1
+const SPACING_LATIN = 2
+
+fn spacing_script(text: String, start: i64, end: i64) -> i64 {
+    let mut offset = start
+    while offset < end {
+        let scalar = scalar_at(text, offset)
+        if grapheme_class(scalar.code) == G_PREPEND {
+            offset += scalar.width
+            continue
+        }
+        if ascii_digit(scalar.code) {
+            // A digit with the keycap mark is emoji presentation.
+            offset += scalar.width
+            while offset < end {
+                let suffix = scalar_at(text, offset)
+                if suffix.code == 0x20E3 {
+                    return 0
+                }
+                offset += suffix.width
+            }
+            return SPACING_LATIN
+        }
+        return unicode_property(SPACING_SCRIPT_RANGES, scalar.code)
+    }
+    return 0
+}
+
+// Return reversible insertions in descending byte order. Apply them in the
+// returned order so every range stays relative to the original text.
+// ASCII digits space like Latin text. Spaces, punctuation and other scripts
+// interrupt adjacency.
+pub fn cjk_latin_spacing(text: String) -> Vec[TextEdit] {
+    let edits = Vec[TextEdit].new()
+    let boundaries = grapheme_boundaries(text)
+    defer boundaries.destroy()
+    let mut start = 0
+    let mut left = 0
+    let mut index = 1
+    while index < boundaries.len() {
+        let end = boundaries.get(index) ?? { break }
+        let right = spacing_script(text, start, end)
+        if (left == SPACING_CJK && right == SPACING_LATIN) ||
+        (left == SPACING_LATIN && right == SPACING_CJK) {
+            edits.push(replacement_edit(text, start, start, " "))
+        }
+        start = end
+        left = right
+        index += 1
+    }
+    edits.reverse()
+    return edits
+}

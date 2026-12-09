@@ -1,0 +1,764 @@
+//! Inline Markdown syntax and canonical rendering.
+
+package x.text.export
+
+import common
+
+import std.collections.{Vec}
+import std.internal.rt.{keel_buf_new, keel_buf_free, keel_buf_push_byte, keel_buf_as_str}
+import std.text.{contains, repeat}
+import x.text.doc.{InlineContent, InlineSpan, Mark, MarkSet}
+
+const CODE_HTML_OPEN: String = "<code>"
+const CODE_HTML_CLOSE: String = "</code>"
+const MATH_HTML_OPEN: String = "<span class=\"math\">"
+const MATH_HTML_CLOSE: String = "</span>"
+// Match the inline parser's nesting limit and share visits across provisional retries.
+const PROVISIONAL_VISIT_LIMIT: i64 = 24
+
+fn byte_run(text: String, start: i64, byte: i64) -> i64 {
+    let mut end = start
+    while end < text.len && at_byte(text, end) == byte { end += 1 }
+    return end - start
+}
+
+fn longest_run(text: String, byte: i64) -> i64 {
+    let mut longest = 0
+    let mut offset = 0
+    while offset < text.len {
+        let count = byte_run(text, offset, byte)
+        if count > longest { longest = count }
+        offset += if count > 0 { count } else { 1 }
+    }
+    return longest
+}
+
+fn markdown_escape(text: String, destination: bool) -> String {
+    return escape_markdown_text(text, destination, true, true)
+}
+
+fn escape_markdown_text(text: String, destination: bool, leading_spaces: bool, trailing_spaces: bool) -> String {
+    let parts = Vec[String].create()
+    defer parts.destroy()
+    let mut offset = 0
+    let mut start = 0
+    let mut leading = 0
+    let mut trailing = text.len
+    while leading < text.len && horizontal_space_byte(at_byte(text, leading)) { leading += 1 }
+    while trailing > leading && horizontal_space_byte(at_byte(text, trailing - 1)) { trailing -= 1 }
+    while offset < text.len {
+        let byte = at_byte(text, offset)
+        let replacement = match byte {
+            0 => "�",
+            9 => "&#9;",
+            10 => "&#10;",
+            13 => "&#13;",
+            32 => if destination || (leading_spaces && offset < leading) || (trailing_spaces && offset >= trailing) { "&#32;" } else { "" },
+            38 => "&amp;",
+            124 => "&#124;",
+            60 => if destination { "&lt;" } else { "\\<" },
+            62 => if destination { "&gt;" } else { "" },
+            _ => "",
+        }
+        if replacement != "" {
+            parts.push(raw_slice(text, start, offset))
+            parts.push(replacement)
+            start = offset + 1
+        } else if byte == 92 || (!destination && (byte == 42 || byte == 95 || byte == 96 ||
+            byte == 126 || byte == 36 || byte == 91 || byte == 93 || byte == 35 || byte == 61)) {
+            parts.push(raw_slice(text, start, offset))
+            parts.push("\\" + raw_slice(text, offset, offset + 1))
+            start = offset + 1
+        }
+        offset += 1
+    }
+    if start == 0 { return text }
+    parts.push(raw_slice(text, start, text.len))
+    return join_text(parts, "")
+}
+
+fn markdown_destination(text: String) -> String {
+    let clean = repair_utf8(text)
+    // Ordinary URLs use the conventional compact form.
+    let mut offset = 0
+    while offset < clean.len {
+        let byte = at_byte(clean, offset)
+        if byte <= 32 || byte == 40 || byte == 41 || byte == 60 || byte == 62 ||
+            byte == 38 || byte == 92 || byte == 124 {
+            return "<" + markdown_escape(clean, true) + ">"
+        }
+        offset += 1
+    }
+    return clean
+}
+
+fn inline_html_text(text: String) -> String {
+    let parts = Vec[String].create()
+    defer parts.destroy()
+    let mut start = 0
+    let mut offset = 0
+    while offset < text.len {
+        let byte = at_byte(text, offset)
+        let replacement = match byte {
+            0 => "�",
+            10 => "&#10;",
+            13 => "&#13;",
+            38 => "&amp;",
+            60 => "&lt;",
+            62 => "&gt;",
+            124 => "&#124;",
+            _ => "",
+        }
+        if replacement != "" {
+            parts.push(raw_slice(text, start, offset))
+            parts.push(replacement)
+            start = offset + 1
+        }
+        offset += 1
+    }
+    if start == 0 { return text }
+    parts.push(raw_slice(text, start, text.len))
+    return join_text(parts, "")
+}
+
+fn markdown_code(text: String) -> String {
+    // Markdown code spans fold physical line breaks.
+    if contains(text, "\n") || contains(text, "\r") { return CODE_HTML_OPEN + inline_html_text(text) + CODE_HTML_CLOSE }
+    let fence = repeat("`", longest_run(text, 96) + 1)
+    let boundary = at_byte(text, 0) == 96 || at_byte(text, text.len - 1) == 96 ||
+        (at_byte(text, 0) == 32 && at_byte(text, text.len - 1) == 32 && trim_horizontal(text) != "")
+    let pad = if boundary { " " } else { "" }
+    return fence + pad + text + pad + fence
+}
+
+fn can_delimit_math(text: String) -> bool {
+    if horizontal_space_byte(at_byte(text, 0)) || horizontal_space_byte(at_byte(text, text.len - 1)) ||
+        contains(text, "\n") || contains(text, "\r") || contains(text, "<") || contains(text, "\0") { return false }
+    let mut offset = 0
+    while offset < text.len {
+        let byte = at_byte(text, offset)
+        if byte == 36 { return false }
+        offset += if byte == 92 { 2 } else { 1 }
+    }
+    return offset == text.len
+}
+
+fn markdown_math(text: String, table: bool, code: bool) -> String {
+    if !code && can_delimit_math(text) {
+        let body = if table { escape_table_pipes(text) } else { text }
+        return "$" + body + "$"
+    }
+    // Escape text in inline HTML when dollar delimiters cannot carry it safely.
+    let body = inline_html_text(text)
+    let contents = if code { CODE_HTML_OPEN + body + CODE_HTML_CLOSE } else { body }
+    return MATH_HTML_OPEN + contents + MATH_HTML_CLOSE
+}
+
+fn tag_character(byte: i64) -> bool {
+    return ascii_digit(byte) || (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) ||
+        byte == 95 || byte == 45 || byte == 47 || byte >= 128
+}
+
+fn tag_end(text: String, start: i64) -> i64 {
+    let mut offset = start
+    while tag_character(at_byte(text, offset)) { offset += 1 }
+    return offset
+}
+
+fn render_markdown_span(span: InlineSpan, table: bool, first: bool, last: bool) -> String {
+    let text = span.text()
+    let marks = span.marks()
+    let plain = escape_markdown_text(text, false, first || !marks.is_empty(), last || !marks.is_empty())
+    let code = marks.contains(Mark.Code)
+    let mut body = if marks.contains(Mark.InlineMath) { markdown_math(text, table, code) }
+        else if code { if table { escape_table_pipes(markdown_code(text)) } else { markdown_code(text) } }
+        else { plain }
+    if marks.contains(Mark.Highlight) { body = "==" + body + "==" }
+    if marks.contains(Mark.Strike) { body = "~~" + body + "~~" }
+    if marks.contains(Mark.Italic) { body = "_" + body + "_" }
+    if marks.contains(Mark.Bold) { body = "**" + body + "**" }
+    let tags = marks.tags()
+    defer tags.destroy()
+    for tag in tags {
+        if body == plain && text == "#" + tag &&
+            tag.len > 0 && tag_end(tag, 0) == tag.len {
+            body = text
+        } else {
+            body = "#[" + body + "](" + markdown_destination(tag) + ")"
+        }
+    }
+    let links = marks.links()
+    defer links.destroy()
+    for url in links { body = "[" + body + "](" + markdown_destination(url) + ")" }
+    return body
+}
+
+fn render_markdown_inline(content: InlineContent, table: bool) -> String {
+    let parts = Vec[String].with_capacity(content.span_count())
+    defer parts.destroy()
+    let mut index = 0
+    let mut previous = ""
+    while index < content.span_count() {
+        let span = content.span(index) ?? { break }
+        let body = render_markdown_span(span, table, index == 0, index + 1 == content.span_count())
+        // Keep independently marked runs lexically distinct at their boundary.
+        let first = at_byte(body, 0)
+        let last = at_byte(previous, previous.len - 1)
+        if (first == last && (first == 42 || first == 95 || first == 96 ||
+            first == 126 || first == 61 || first == 36)) ||
+            (last >= 0 && first == 35 && at_byte(body, 1) != 91 && !horizontal_space_byte(last)) ||
+            (tag_character(first) && unclosed_tag_at_end(previous)) ||
+            (first == 95 && tag_character(last)) || (last == 95 && tag_character(first)) ||
+            (first == 91 && last == 33) {
+            parts.push("<!-- -->")
+        }
+        parts.push(body)
+        previous = body
+        index += 1
+    }
+    return join_text(parts, "")
+}
+
+fn unclosed_tag_at_end(text: String) -> bool {
+    let mut index = text.len - 1
+    while index >= 0 && tag_character(at_byte(text, index)) { index -= 1 }
+    return index >= 0 && index < text.len - 1 && at_byte(text, index) == 35 &&
+        at_byte(text, index - 1) != 92
+}
+
+// Table separators are interpreted before inline syntax, including code spans.
+fn escape_table_pipes(text: String) -> String {
+    let parts = Vec[String].create()
+    defer parts.destroy()
+    let mut start = 0
+    let mut offset = 0
+    while offset < text.len {
+        if at_byte(text, offset) == 124 {
+            let mut slashes = offset
+            while slashes > start && at_byte(text, slashes - 1) == 92 { slashes -= 1 }
+            parts.push(raw_slice(text, start, offset))
+            parts.push(repeat("\\", offset - slashes + 1))
+            start = offset
+        }
+        offset += 1
+    }
+    if start == 0 { return text }
+    parts.push(raw_slice(text, start, text.len))
+    return join_text(parts, "")
+}
+
+fn entity_digit(byte: i64, base: i64) -> i64 {
+    if ascii_digit(byte) { return byte - 48 }
+    if base == 16 {
+        if byte >= 65 && byte <= 70 { return byte - 55 }
+        if byte >= 97 && byte <= 102 { return byte - 87 }
+    }
+    return -1
+}
+
+fn scalar_text(code: i64) -> String {
+    if code <= 0 || code > 1114111 || (code >= 55296 && code <= 57343) { return "�" }
+    let buffer = unsafe { keel_buf_new() }
+    defer { unsafe { keel_buf_free(buffer) } }
+    unsafe {
+        if code < 128 {
+            keel_buf_push_byte(buffer, code)
+        } else {
+            if code < 2048 {
+                keel_buf_push_byte(buffer, 192 | (code >> 6))
+            } else {
+                if code < 65536 {
+                    keel_buf_push_byte(buffer, 224 | (code >> 12))
+                } else {
+                    keel_buf_push_byte(buffer, 240 | (code >> 18))
+                    keel_buf_push_byte(buffer, 128 | ((code >> 12) & 63))
+                }
+                keel_buf_push_byte(buffer, 128 | ((code >> 6) & 63))
+            }
+            keel_buf_push_byte(buffer, 128 | (code & 63))
+        }
+        return keel_buf_as_str(buffer) + ""
+    }
+}
+
+fn markdown_entity(text: String, start: i64) -> Option[(String, i64)] {
+    let mut end = start + 1
+    while end < text.len && end < start + 12 && at_byte(text, end) != 59 {
+        let byte = at_byte(text, end)
+        if horizontal_space_byte(byte) || byte == 38 { return None }
+        end += 1
+    }
+    if at_byte(text, end) != 59 { return None }
+    if at_byte(text, start + 1) == 35 {
+        let mut index = start + 2
+        let hex = at_byte(text, index) == 120 || at_byte(text, index) == 88
+        if hex { index += 1 }
+        if index == end { return None }
+        let base = if hex { 16 } else { 10 }
+        let mut code = 0
+        while index < end {
+            let digit = entity_digit(at_byte(text, index), base)
+            if digit < 0 || digit >= base { return None }
+            code = code * base + digit
+            index += 1
+        }
+        return Some((scalar_text(code), end + 1))
+    }
+    let name = raw_slice(text, start + 1, end)
+    let decoded = if name == "amp" { "&" }
+        else if name == "lt" { "<" }
+        else if name == "gt" { ">" }
+        else if name == "quot" { "\"" }
+        else if name == "apos" { "'" }
+        else if name == "nbsp" { " " }
+        else { "" }
+    return if decoded == "" { None } else { Some((decoded, end + 1)) }
+}
+
+fn decode_markdown_text(text: String) -> String {
+    return decode_inline_text(text, true)
+}
+
+fn decode_inline_text(text: String, backslash_escapes: bool) -> String {
+    let parts = Vec[String].create()
+    defer parts.destroy()
+    let mut start = 0
+    let mut offset = 0
+    while offset < text.len {
+        let decoded: Option[(String, i64)] = if at_byte(text, offset) == 38 {
+            markdown_entity(text, offset)
+        } else if backslash_escapes && at_byte(text, offset) == 92 && ascii_punctuation(at_byte(text, offset + 1)) {
+            Some((raw_slice(text, offset + 1, offset + 2), offset + 2))
+        } else { None }
+        if let Some(decoded_value) = decoded {
+            let (value, end) = decoded_value
+            parts.push(raw_slice(text, start, offset))
+            parts.push(value)
+            offset = end
+            start = end
+        } else { offset += 1 }
+    }
+    if start == 0 { return text }
+    parts.push(raw_slice(text, start, text.len))
+    return join_text(parts, "")
+}
+
+struct ResourceLabel {
+    label_start: i64,
+    label_end: i64,
+    destination: String,
+    end: i64,
+}
+
+// A shared scan budget bounds repeated searches in malformed bracket input.
+struct InlineScan {
+    remaining: i64,
+    opaque_start: i64,
+    opaque_end: i64,
+}
+
+fn crosses_link_label(text: String, start: i64, end: i64) -> bool {
+    let mut offset = start
+    while offset + 1 < end {
+        let byte = at_byte(text, offset)
+        if byte == 92 && ascii_punctuation(at_byte(text, offset + 1)) {
+            offset += 2
+            continue
+        }
+        if byte == 93 && at_byte(text, offset + 1) == 40 { return true }
+        offset += 1
+    }
+    return false
+}
+
+fn crosses_link_start(text: String, start: i64, end: i64, visits: Vec[i64]) -> bool {
+    let mut offset = start
+    while offset < end {
+        let byte = at_byte(text, offset)
+        if byte == 92 && ascii_punctuation(at_byte(text, offset + 1)) {
+            offset += 2
+            continue
+        }
+        if byte == 91 {
+            let mut scan = InlineScan { remaining: text.len * 6, opaque_start: -1, opaque_end: -1 }
+            if let Some(resource) = scan.resource_probe(text, offset, visits) {
+                if resource.end > end { return true }
+            }
+            if visits[0] <= 0 { return false }
+        }
+        offset += 1
+    }
+    return false
+}
+
+// A provisional scan treats the candidate math span as opaque so an interior
+// `](` cannot claim the label boundary before the candidate is classified.
+fn link_encloses_math(text: String, open: i64, start: i64, end: i64, visits: Vec[i64]) -> bool {
+    let mut scan = InlineScan {
+        remaining: text.len * 6,
+        opaque_start: start,
+        opaque_end: end,
+    }
+    let label = scan.resource_probe(text, open, visits) ?? { return false }
+    return label.label_end > end
+}
+
+fn inline_html_tags(text: String, start: i64) -> Option[(String, String, Mark)] {
+    if token_at(text, start, CODE_HTML_OPEN) { return Some((CODE_HTML_OPEN, CODE_HTML_CLOSE, Mark.Code)) }
+    if token_at(text, start, MATH_HTML_OPEN) { return Some((MATH_HTML_OPEN, MATH_HTML_CLOSE, Mark.InlineMath)) }
+    return None
+}
+
+impl InlineScan {
+    fn html_end(mut self, text: String, start: i64, close: String) -> Option[i64] {
+        let mut offset = start
+        while offset < text.len && self.remaining > 0 {
+            self.remaining -= 1
+            if token_at(text, offset, close) { return Some(offset) }
+            offset += 1
+        }
+        return None
+    }
+
+    fn math_end(mut self, text: String, start: i64) -> Option[i64] {
+        let body_start = start + 1
+        let first = at_byte(text, body_start)
+        if first == 36 || first == 10 || horizontal_space_byte(first) { return None }
+        let mut offset = body_start
+        while offset < text.len && self.remaining > 0 {
+            self.remaining -= 1
+            let byte = at_byte(text, offset)
+            if byte == 36 {
+                let run = byte_run(text, offset, 36)
+                let previous = at_byte(text, offset - 1)
+                if run == 1 && offset > body_start && previous != 10 && !horizontal_space_byte(previous) {
+                    return Some(offset)
+                }
+                offset += run
+            } else {
+                // TeX backslashes affect delimiter scanning only. The payload keeps them.
+                offset += if byte == 92 { 2 } else { 1 }
+            }
+        }
+        return None
+    }
+
+    fn paired(mut self, text: String, start: i64, open: i64, close: i64, visits: Vec[i64]) -> Option[i64] {
+        let mut depth = 1
+        let mut offset = start + 1
+        while offset < text.len && self.remaining > 0 {
+            self.remaining -= 1
+            let byte = at_byte(text, offset)
+            if byte == 92 && ascii_punctuation(at_byte(text, offset + 1)) {
+                offset += 2
+                continue
+            }
+            if open == 91 && byte == 96 {
+                let run = byte_run(text, offset, 96)
+                let end = self.closing_probe(text, offset + run, 96, run, visits)
+                offset = (end ?? offset) + run
+                continue
+            }
+            if open == 91 && byte == 36 {
+                if self.opaque_start >= 0 && offset >= self.opaque_start && offset <= self.opaque_end + 1 {
+                    offset = self.opaque_end + 1
+                    continue
+                }
+                if let Some(end) = self.math_end(text, offset) {
+                    if !crosses_link_label(text, offset + 1, end) ||
+                        !ascii_digit(at_byte(text, offset + 1)) {
+                        offset = end + 1
+                        continue
+                    }
+                    // A digit-leading span across a link boundary is a currency price
+                    // unless a complete enclosing link confirms it.
+                    if visits[0] <= 0 { return None }
+                    visits.set(0, visits[0] - 1)
+                    let crosses = crosses_link_start(text, offset + 1, end, visits)
+                    if visits[0] <= 0 { return None }
+                    let enclosed = if crosses { false } else { link_encloses_math(text, start, offset, end, visits) }
+                    if visits[0] <= 0 { return None }
+                    if enclosed {
+                        offset = end + 1
+                        continue
+                    }
+                }
+                offset += byte_run(text, offset, 36)
+                continue
+            }
+            if open == 91 && byte == 60 {
+                if let Some(tags) = inline_html_tags(text, offset) {
+                    let (tag, close_tag, _) = tags
+                    if let Some(end) = self.html_end(text, offset + tag.len, close_tag) {
+                        offset = end + close_tag.len
+                        continue
+                    }
+                }
+            }
+            if byte == open { depth += 1 }
+            if byte == close {
+                depth -= 1
+                if depth == 0 { return Some(offset) }
+            }
+            offset += 1
+        }
+        return None
+    }
+
+    fn resource(mut self, text: String, open: i64) -> Option[ResourceLabel] {
+        let visits = Vec[i64].create()
+        defer visits.destroy()
+        visits.push(PROVISIONAL_VISIT_LIMIT)
+        return self.resource_probe(text, open, visits)
+    }
+
+    fn resource_probe(mut self, text: String, open: i64, visits: Vec[i64]) -> Option[ResourceLabel] {
+        let label_end = self.paired(text, open, 91, 93, visits) ?? { return None }
+        if at_byte(text, label_end + 1) != 40 { return None }
+        let mut start = label_end + 2
+        while horizontal_space_byte(at_byte(text, start)) { start += 1 }
+        let mut end = start
+        let mut finish = start
+        if at_byte(text, start) == 60 {
+            start += 1
+            // Angle-bracket destinations may contain balanced or unbalanced parentheses.
+            end = start
+            while end < text.len && at_byte(text, end) != 62 && at_byte(text, end) != 10 && self.remaining > 0 {
+                self.remaining -= 1
+                end += 1
+            }
+            if at_byte(text, end) != 62 { return None }
+            finish = end + 1
+        } else {
+            let close = self.paired(text, label_end + 1, 40, 41, visits) ?? { return None }
+            while end < close && !horizontal_space_byte(at_byte(text, end)) && at_byte(text, end) != 10 { end += 1 }
+            finish = end
+        }
+        while horizontal_space_byte(at_byte(text, finish)) { finish += 1 }
+        // Markdown permits an optional title following a destination.
+        let quote = at_byte(text, finish)
+        if finish > end && (quote == 34 || quote == 39 || quote == 40) {
+            let close_quote = if quote == 40 { 41 } else { quote }
+            finish = self.paired(text, finish, if quote == close_quote { -1 } else { quote }, close_quote, visits) ?? { return None }
+            finish += 1
+            while horizontal_space_byte(at_byte(text, finish)) { finish += 1 }
+        }
+        if at_byte(text, finish) != 41 { return None }
+        return Some(ResourceLabel {
+            label_start: open + 1, label_end: label_end,
+            destination: decode_markdown_text(raw_slice(text, start, end)), end: finish + 1,
+        })
+    }
+
+    fn closing(mut self, text: String, start: i64, byte: i64, width: i64) -> Option[i64] {
+        let visits = Vec[i64].create()
+        defer visits.destroy()
+        visits.push(PROVISIONAL_VISIT_LIMIT)
+        return self.closing_probe(text, start, byte, width, visits)
+    }
+
+    fn closing_probe(mut self, text: String, start: i64, byte: i64, width: i64, visits: Vec[i64]) -> Option[i64] {
+        let mut offset = start
+        while offset < text.len && self.remaining > 0 {
+            self.remaining -= 1
+            let next = at_byte(text, offset)
+            if byte != 96 && next == 92 && ascii_punctuation(at_byte(text, offset + 1)) {
+                offset += 2
+                continue
+            }
+            if byte != 96 && next == 96 {
+                let run = byte_run(text, offset, 96)
+                if let Some(end) = self.closing_probe(text, offset + run, 96, run, visits) {
+                    offset = end + run
+                } else { offset += run }
+                continue
+            }
+            if byte != 96 && next == 36 {
+                if let Some(end) = self.math_end(text, offset) { offset = end + 1 }
+                else { offset += byte_run(text, offset, 36) }
+                continue
+            }
+            if byte != 96 && next == 60 {
+                if let Some(tags) = inline_html_tags(text, offset) {
+                    let (tag, close, _) = tags
+                    if let Some(end) = self.html_end(text, offset + tag.len, close) {
+                        offset = end + close.len
+                        continue
+                    }
+                }
+            }
+            if byte != 96 && next == 91 {
+                if let Some(resource) = self.resource_probe(text, offset, visits) {
+                    offset = resource.end
+                    continue
+                }
+                if visits[0] <= 0 { return None }
+            }
+            if next == byte {
+                let run = byte_run(text, offset, byte)
+                let previous = at_byte(text, offset - 1)
+                let can_close = offset > start &&
+                    (byte == 96 || (!horizontal_space_byte(previous) && previous != 10))
+                if can_close && run == width { return Some(offset) }
+                if can_close && byte == 42 && width == 2 && run == 3 { return Some(offset + 1) }
+                offset += run
+            } else { offset += 1 }
+        }
+        return None
+    }
+}
+
+fn markdown_resource(text: String, open: i64) -> Option[ResourceLabel] {
+    let mut scan = InlineScan { remaining: text.len * 6, opaque_start: -1, opaque_end: -1 }
+    return scan.resource(text, open)
+}
+
+fn push_span(spans: Vec[InlineSpan], text: String, marks: MarkSet) -> void {
+    if text == "" { return }
+    if let Some(span) = InlineSpan.create(text, marks) { spans.push(span) }
+}
+
+fn inline_code_body(text: String) -> String {
+    if at_byte(text, 0) == 32 && at_byte(text, text.len - 1) == 32 && trim_horizontal(text) != "" {
+        return raw_slice(text, 1, text.len - 1)
+    }
+    return text
+}
+
+fn inline_delimiter(byte: i64, run: i64) -> Option[Mark] {
+    return match byte {
+        42 => if run == 2 || run == 3 { Some(Mark.Bold) } else if run == 1 { Some(Mark.Italic) } else { None },
+        95 => if run == 2 || run == 3 { Some(Mark.Bold) } else if run == 1 { Some(Mark.Italic) } else { None },
+        96 => Some(Mark.Code),
+        126 => if run == 2 { Some(Mark.Strike) } else { None },
+        61 => if run == 2 { Some(Mark.Highlight) } else { None },
+        _ => None,
+    }
+}
+
+fn parse_inline_runs(text: String, marks: MarkSet, spans: Vec[InlineSpan], depth: i64) -> void {
+    if depth == 24 {
+        push_span(spans, decode_markdown_text(text), marks)
+        return
+    }
+    let mut scan = InlineScan { remaining: text.len * 12, opaque_start: -1, opaque_end: -1 }
+    let mut offset = 0
+    let mut start = 0
+    while offset < text.len {
+        let byte = at_byte(text, offset)
+        if byte == 92 && ascii_punctuation(at_byte(text, offset + 1)) {
+            push_span(spans, raw_slice(text, start, offset), marks)
+            push_span(spans, raw_slice(text, offset + 1, offset + 2), marks)
+            offset += 2
+            start = offset
+            continue
+        }
+        if byte == 38 {
+            if let Some(entity) = markdown_entity(text, offset) {
+                let (value, end) = entity
+                push_span(spans, raw_slice(text, start, offset), marks)
+                push_span(spans, value, marks)
+                offset = end
+                start = end
+                continue
+            }
+        }
+        if byte == 60 && token_at(text, offset, "<!-- -->") {
+            push_span(spans, raw_slice(text, start, offset), marks)
+            offset += 8
+            start = offset
+            continue
+        }
+        if byte == 60 {
+            if let Some(tags) = inline_html_tags(text, offset) {
+                let (tag, close, mark) = tags
+                if let Some(end) = scan.html_end(text, offset + tag.len, close) {
+                    push_span(spans, raw_slice(text, start, offset), marks)
+                    let body = raw_slice(text, offset + tag.len, end)
+                    let marked = marks.with_mark(mark)
+                    let code_end = body.len - CODE_HTML_CLOSE.len
+                    if mark == Mark.InlineMath && code_end >= CODE_HTML_OPEN.len &&
+                        token_at(body, 0, CODE_HTML_OPEN) && token_at(body, code_end, CODE_HTML_CLOSE) {
+                        let code = decode_inline_text(raw_slice(body, CODE_HTML_OPEN.len, code_end), false)
+                        push_span(spans, code, marked.with_mark(Mark.Code))
+                    } else {
+                        push_span(spans, decode_inline_text(body, false), marked)
+                    }
+                    offset = end + close.len
+                    start = offset
+                    continue
+                }
+            }
+        }
+        if byte == 36 {
+            if let Some(end) = scan.math_end(text, offset) {
+                push_span(spans, raw_slice(text, start, offset), marks)
+                push_span(spans, raw_slice(text, offset + 1, end), marks.with_mark(Mark.InlineMath))
+                offset = end + 1
+                start = offset
+            } else { offset += byte_run(text, offset, 36) }
+            continue
+        }
+        let tag_link = byte == 35 && at_byte(text, offset + 1) == 91
+        if byte == 91 || tag_link {
+            let open = if tag_link { offset + 1 } else { offset }
+            if let Some(resource) = scan.resource(text, open) {
+                push_span(spans, raw_slice(text, start, offset), marks)
+                let mark = if tag_link { Mark.InlineTag(resource.destination) } else { Mark.Link(resource.destination) }
+                parse_inline_runs(raw_slice(text, resource.label_start, resource.label_end),
+                    marks.with_mark(mark), spans, depth + 1)
+                offset = resource.end
+                start = offset
+                continue
+            }
+        }
+        if byte == 35 && (offset == 0 || !tag_character(at_byte(text, offset - 1))) {
+            let end = tag_end(text, offset + 1)
+            if end > offset + 1 {
+                push_span(spans, raw_slice(text, start, offset), marks)
+                let tag = raw_slice(text, offset + 1, end)
+                push_span(spans, raw_slice(text, offset, end), marks.with_mark(Mark.InlineTag(tag)))
+                offset = end
+                start = end
+                continue
+            }
+        }
+        if byte == 42 || byte == 95 || byte == 96 || byte == 126 || byte == 61 {
+            let run = byte_run(text, offset, byte)
+            if let Some(mark) = inline_delimiter(byte, run) {
+                let body_start = offset + run
+                if byte == 96 || (!horizontal_space_byte(at_byte(text, body_start)) && at_byte(text, body_start) != 10 &&
+                    (byte != 95 || offset == 0 || !tag_character(at_byte(text, offset - 1)))) {
+                    if let Some(end) = scan.closing(text, body_start, byte, run) {
+                        push_span(spans, raw_slice(text, start, offset), marks)
+                        let body = raw_slice(text, body_start, end)
+                        let marked = marks.with_mark(mark)
+                        if byte == 96 {
+                            push_span(spans, inline_code_body(body), marked)
+                        } else {
+                            let nested = if run == 3 && (byte == 42 || byte == 95) {
+                                marked.with_mark(Mark.Italic)
+                            } else { marked }
+                            parse_inline_runs(body, nested, spans, depth + 1)
+                        }
+                        offset = end + run
+                        start = offset
+                        continue
+                    }
+                }
+            }
+            offset += run
+        } else { offset += 1 }
+    }
+    push_span(spans, raw_slice(text, start, text.len), marks)
+}
+
+fn parse_markdown_inline(text: String) -> InlineContent {
+    let spans = Vec[InlineSpan].create()
+    defer spans.destroy()
+    parse_inline_runs(text, MarkSet.empty(), spans, 0)
+    if spans.is_empty() { return InlineContent.empty() }
+    let input = AstSlice[InlineSpan].copy(spans)
+    defer input.destroy()
+    return InlineContent.create(input.view())
+}

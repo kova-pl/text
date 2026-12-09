@@ -1,0 +1,425 @@
+//! Immutable persistent block and inline document AST.
+
+package x.text.doc
+
+import std.collections.{Vec}
+import std.mem.{ArenaMgr}
+import inline
+import block
+import index
+import document
+import selection
+import delta
+
+const FNV_OFFSET: u64 = 14695981039346656037
+const FNV_PRIME: u64 = 1099511628211
+
+// Scratch arenas grow on demand and are destroyed after each operation.
+const SCRATCH_ARENA_BUDGET: i64 = 9223372036854775807
+
+@pure
+fn mix_hash(hash: u64, value: u64) -> u64 {
+    return (hash ^ value).wrapping_mul(FNV_PRIME)
+}
+
+@pure
+pub fn stable_hash_string(text: String) -> u64 {
+    let len = text.len
+    let mut hash = FNV_OFFSET
+    let mut index = 0
+    while index < len {
+        let byte = text[index]
+        hash = mix_hash(hash, byte as u64)
+        index += 1
+    }
+    return hash
+}
+
+@pure
+fn compare_strings(left: String, right: String) -> i64 {
+    let left_len = left.len
+    let right_len = right.len
+    let limit = if left_len < right_len { left_len } else { right_len }
+    let mut index = 0
+    while index < limit {
+        let left_byte = left[index]
+        let right_byte = right[index]
+        if left_byte < right_byte {
+            return -1
+        }
+        if left_byte > right_byte {
+            return 1
+        }
+        index += 1
+    }
+    if left_len < right_len {
+        return -1
+    }
+    if left_len > right_len {
+        return 1
+    }
+    return 0
+}
+
+pub struct NodeId {
+    pub raw: u64,
+}
+
+impl NodeId {
+    @pure
+    pub fn create(raw: u64) -> NodeId {
+        return NodeId { raw: raw }
+    }
+
+    @pure
+    pub fn nil() -> NodeId {
+        return NodeId { raw: 0 }
+    }
+
+    @pure
+    pub fn is_nil(self) -> bool {
+        return self.raw == 0
+    }
+
+    // The successor of the last representable ID is the nil sentinel.
+    @pure
+    pub fn next(self) -> NodeId {
+        return NodeId { raw: self.raw.wrapping_add(1) }
+    }
+
+    @pure
+    pub fn hash(self) -> u64 {
+        return mix_hash(FNV_OFFSET, self.raw)
+    }
+
+    @pure
+    pub fn equals(self, other: NodeId) -> bool {
+        return self.raw == other.raw
+    }
+}
+
+// A deterministic, explicitly owned monotonic ID source. Starting from one
+// reserves zero as the nil sentinel.
+pub struct NodeIdAllocator {
+    next_raw: u64,
+}
+
+impl NodeIdAllocator {
+    @pure
+    pub fn create() -> NodeIdAllocator {
+        return NodeIdAllocator { next_raw: 1 }
+    }
+
+    @pure
+    pub fn with_start(start: u64) -> NodeIdAllocator {
+        return NodeIdAllocator { next_raw: if start == 0 { 1 } else { start } }
+    }
+
+    @pure
+    pub fn peek(self) -> NodeId {
+        return NodeId { raw: self.next_raw }
+    }
+
+    // Once exhausted, peek returns nil and allocation cannot restart.
+    pub fn try_allocate(mut self) -> Option[NodeId] {
+        let id = self.peek()
+        if id.is_nil() {
+            return None
+        }
+        self.next_raw = id.next().raw
+        return Some(id)
+    }
+
+    pub fn allocate(mut self) -> NodeId {
+        return self.try_allocate() ?? {
+            assert_msg(false, "node ID space exhausted")
+            return NodeId.nil()
+        }
+    }
+
+    pub fn reserve_through(mut self, id: NodeId) -> void {
+        if self.next_raw != 0 && id.raw >= self.next_raw {
+            self.next_raw = id.next().raw
+        }
+    }
+}
+
+pub enum Mark {
+    Bold,
+    Italic,
+    Code,
+    Strike,
+    Highlight,
+    Link(String),
+    InlineMath,
+    InlineTag(String),
+}
+
+pub const MARK_BOLD: i64 = 1
+pub const MARK_ITALIC: i64 = 2
+pub const MARK_CODE: i64 = 4
+pub const MARK_STRIKE: i64 = 8
+pub const MARK_HIGHLIGHT: i64 = 16
+pub const MARK_LINK: i64 = 32
+pub const MARK_INLINE_MATH: i64 = 64
+pub const MARK_INLINE_TAG: i64 = 128
+
+impl Mark {
+    @pure
+    fn bit(self) -> i64 {
+        return match self {
+            Mark.Bold => MARK_BOLD,
+            Mark.Italic => MARK_ITALIC,
+            Mark.Code => MARK_CODE,
+            Mark.Strike => MARK_STRIKE,
+            Mark.Highlight => MARK_HIGHLIGHT,
+            Mark.Link(_) => MARK_LINK,
+            Mark.InlineMath => MARK_INLINE_MATH,
+            Mark.InlineTag(_) => MARK_INLINE_TAG,
+        }
+    }
+}
+
+// Only used on unpublished vectors.
+fn insert_sorted_unique(values: Vec[String], value: String) -> void {
+    let count = values.len()
+    let mut index = 0
+    while index < count {
+        let order = compare_strings(values[index], value)
+        if order == 0 {
+            return
+        }
+        if order > 0 {
+            break
+        }
+        index += 1
+    }
+    values.push(value)
+    let mut cursor = count
+    while cursor > index {
+        let previous = values[cursor - 1]
+        values.set(cursor, previous)
+        cursor -= 1
+    }
+    values.set(index, value)
+}
+
+fn remove_string(values: Vec[String], value: String) -> Vec[String] {
+    let next = Vec[String].with_capacity(values.len() - 1)
+    for current in values {
+        if compare_strings(current, value) != 0 {
+            next.push(current)
+        }
+    }
+    return next
+}
+
+fn string_lists_equal(left: Vec[String], right: Vec[String]) -> bool {
+    if left.len() != right.len() {
+        return false
+    }
+    let mut index = 0
+    while index < left.len() {
+        let left_value = left.get(index) ?? ""
+        let right_value = right.get(index) ?? ""
+        if compare_strings(left_value, right_value) != 0 {
+            return false
+        }
+        index += 1
+    }
+    return true
+}
+
+// Marks are stored canonically: simple marks are a bit set, while Link and
+// InlineTag payloads are sorted and deduplicated by UTF-8 byte order.
+pub struct MarkSet {
+    bits: i64,
+    links: Vec[String],
+    tags: Vec[String],
+}
+
+impl MarkSet {
+    pub fn empty() -> MarkSet {
+        return MarkSet {
+            bits: 0,
+            links: Vec[String].create(),
+            tags: Vec[String].create(),
+        }
+    }
+
+    pub fn from_marks(marks: []Mark) -> MarkSet {
+        let mut set = MarkSet.empty()
+        for mark in marks {
+            set.add_owned_mark(mark)
+        }
+        return set
+    }
+
+    pub fn single(mark: Mark) -> MarkSet {
+        return MarkSet.from_marks([mark])
+    }
+
+    fn add_owned_mark(mut self, mark: Mark) -> void {
+        self.bits = self.bits | mark.bit()
+        match mark {
+            Mark.Link(url) => { insert_sorted_unique(self.links, url) },
+            Mark.InlineTag(name) => { insert_sorted_unique(self.tags, name) },
+            _ => {},
+        }
+    }
+
+    // Update this value without mutating payload storage shared by copies.
+    pub fn add_mark(mut self, mark: Mark) -> void {
+        if self.contains(mark) {
+            return
+        }
+        match mark {
+            Mark.Link(_) => { self.links = self.links.clone() },
+            Mark.InlineTag(_) => { self.tags = self.tags.clone() },
+            _ => {},
+        }
+        self.add_owned_mark(mark)
+    }
+
+    pub fn with_mark(self, mark: Mark) -> MarkSet {
+        let mut next = self
+        next.add_mark(mark)
+        return next
+    }
+
+    pub fn without_mark(self, mark: Mark) -> MarkSet {
+        if !self.contains(mark) {
+            return self
+        }
+        let mut next = self
+        match mark {
+            Mark.Link(url) => {
+                next.links = remove_string(next.links, url)
+                if !next.links.is_empty() { return next }
+            },
+            Mark.InlineTag(name) => {
+                next.tags = remove_string(next.tags, name)
+                if !next.tags.is_empty() { return next }
+            },
+            _ => {},
+        }
+        next.bits = next.bits & (mark.bit() ^ -1)
+        return next
+    }
+
+    @pure
+    pub fn bits(self) -> i64 {
+        return self.bits
+    }
+
+    // Return independent vectors so callers can edit them freely.
+    pub fn links(self) -> Vec[String] {
+        return self.links.clone()
+    }
+
+    pub fn tags(self) -> Vec[String] {
+        return self.tags.clone()
+    }
+
+    @pure
+    pub fn is_empty(self) -> bool {
+        return self.bits == 0
+    }
+
+    pub fn contains(self, mark: Mark) -> bool {
+        return match mark {
+            Mark.Link(url) => string_list_contains(self.links, url),
+            Mark.InlineTag(name) => string_list_contains(self.tags, name),
+            _ => (self.bits & mark.bit()) != 0,
+        }
+    }
+
+    pub fn equals(self, other: MarkSet) -> bool {
+        if self.bits != other.bits {
+            return false
+        }
+        if !string_lists_equal(self.links, other.links) {
+            return false
+        }
+        return string_lists_equal(self.tags, other.tags)
+    }
+
+    pub fn hash(self) -> u64 {
+        let mut hash = mix_hash(FNV_OFFSET, self.bits as u64)
+        hash = mix_hash(hash, self.links.len() as u64)
+        for link in self.links {
+            hash = mix_hash(hash, stable_hash_string(link))
+        }
+        hash = mix_hash(hash, self.tags.len() as u64)
+        for tag in self.tags {
+            hash = mix_hash(hash, stable_hash_string(tag))
+        }
+        return hash
+    }
+
+    pub fn union(self, other: MarkSet) -> MarkSet {
+        let links = self.links.clone()
+        let tags = self.tags.clone()
+        for link in other.links {
+            insert_sorted_unique(links, link)
+        }
+        for tag in other.tags {
+            insert_sorted_unique(tags, tag)
+        }
+        return MarkSet { bits: self.bits | other.bits, links: links, tags: tags }
+    }
+}
+
+fn string_list_contains(values: Vec[String], value: String) -> bool {
+    let mut index = 0
+    while index < values.len() {
+        let current = values.get(index) ?? ""
+        if compare_strings(current, value) == 0 {
+            return true
+        }
+        index += 1
+    }
+    return false
+}
+
+// Deduplicates canonical marksets. The pool is explicit so allocation and
+// ownership remain deterministic; its insertion order is also deterministic.
+pub struct MarkInterner {
+    entries: Vec[MarkSet],
+}
+
+impl MarkInterner {
+    pub fn create() -> MarkInterner {
+        return MarkInterner { entries: Vec[MarkSet].create() }
+    }
+
+    pub fn len(self) -> i64 {
+        return self.entries.len()
+    }
+
+    pub fn intern(mut self, marks: []Mark) -> MarkSet {
+        let scratch = ArenaMgr.create(SCRATCH_ARENA_BUDGET)
+        defer scratch.destroy()
+        let candidate = with (mem: scratch) { MarkSet.from_marks(marks) }
+        return self.intern_candidate(candidate)
+    }
+
+    pub fn intern_mark(mut self, mark: Mark) -> MarkSet {
+        let scratch = ArenaMgr.create(SCRATCH_ARENA_BUDGET)
+        defer scratch.destroy()
+        let candidate = with (mem: scratch) { MarkSet.single(mark) }
+        return self.intern_candidate(candidate)
+    }
+
+    fn intern_candidate(self, candidate: MarkSet) -> MarkSet {
+        for current in self.entries {
+            if current.equals(candidate) {
+                return current
+            }
+        }
+        // The payload strings come from the input marks. Only the vectors need copying.
+        let entry = MarkSet { bits: candidate.bits, links: candidate.links.clone(), tags: candidate.tags.clone() }
+        self.entries.push(entry)
+        return entry
+    }
+}

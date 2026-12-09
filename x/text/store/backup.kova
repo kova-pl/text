@@ -1,0 +1,259 @@
+//! Verified SQLite online snapshots, publication, and recovery.
+
+package x.text.store
+
+import verification
+
+import std.bytes.{Bytes}
+import std.encoding.{ByteString, u32_decode_le, u32_encode_le}
+import std.fs.{FsErr, OsFs, path_basename, path_dirname, path_join}
+import std.mem.{MutIsland}
+import x.sqlite.{SqliteDb}
+
+extern "c" fn open(path: String, flags: i32) -> i32
+extern "c" fn fsync(fd: i32) -> i32
+extern "c" fn close(fd: i32) -> i32
+
+// Fixed header, little-endian CRC-32, raw SQLite image.
+const SNAPSHOT_MAGIC = "KTEXT-SNAPSHOT-1\n"
+const SNAPSHOT_FILE = "notebook.ktext"
+const STAGED_DB = ".verify.sqlite"
+const RECOVERED_DB = "notebook.sqlite"
+const POSIX_O_RDONLY: i32 = 0
+
+pub struct BackupSnapshot {
+    pub path: String,
+    pub crc32: u32,
+    pub report: StoreReport,
+}
+
+pub struct RecoveredBackup {
+    pub path: String,
+    pub crc32: u32,
+    pub report: StoreReport,
+}
+
+pub enum BackupOutcome {
+    Saved(BackupSnapshot),
+    Failed(StoreErr),
+}
+
+// The callback runs synchronously after a committed write whose intent
+// sequence is a multiple of every_intents. The commit survives backup failure.
+pub struct BackupPolicy {
+    pub directory: String,
+    pub every_intents: i64,
+    pub on_result: fn(i64, BackupOutcome) -> void,
+}
+
+fn validate_backup_policy(policy: BackupPolicy) -> Result[void, StoreErr] {
+    if policy.every_intents <= 0 { return Err(StoreErr.InvalidInput("backup interval must be positive")) }
+    let fs = try open_directory(policy.directory)
+    fs.destroy()
+    return Ok(void)
+}
+
+fn open_directory(path: String) -> Result[OsFs, StoreErr] {
+    if !valid_path(path) || path == ":memory:" { return Err(StoreErr.InvalidInput("expected a directory path")) }
+    let fs = OsFs.open(path) catch error { return Err(StoreErr.FileSystem(error)) }
+    return Ok(fs)
+}
+
+// write_bytes_atomic syncs file contents before its rename. The containing
+// directory entries are not durable until both directories are synced.
+fn sync_directory(path: String) -> Result[void, StoreErr] {
+    let descriptor = unsafe { open(path, POSIX_O_RDONLY) }
+    if descriptor < 0 { return Err(StoreErr.FileSystem(FsErr.Other)) }
+    let synced = unsafe { fsync(descriptor) }
+    let closed = unsafe { close(descriptor) }
+    if synced != 0 || closed != 0 { return Err(StoreErr.FileSystem(FsErr.Other)) }
+    return Ok(void)
+}
+
+struct BackupArea {
+    fs: OsFs,
+    root: String,
+    name: String,
+}
+
+impl BackupArea {
+    fn create(root: String) -> Result[BackupArea, StoreErr] {
+        let fs = try open_directory(root)
+        let name = fs.temp_dir() catch error {
+            fs.destroy()
+            return Err(StoreErr.FileSystem(error))
+        }
+        return Ok(BackupArea { fs: fs, root: root, name: name })
+    }
+
+    fn relative(self, file: String) -> String { return path_join(self.name, file) }
+
+    fn path(self, file: String) -> String { return path_join(self.root, self.relative(file)) }
+
+    fn write(self, file: String, bytes: Bytes) -> Result[void, StoreErr] {
+        self.fs.write_bytes_atomic(self.relative(file), bytes) catch error { return Err(StoreErr.FileSystem(error)) }
+        // Persist the renamed file entry in its generation directory, then
+        // persist that generation directory entry in the backup root.
+        try sync_directory(path_join(self.root, self.name))
+        try sync_directory(self.root)
+        return Ok(void)
+    }
+
+    fn clean_stage(self) -> void {
+        let path = self.relative(STAGED_DB)
+        self.fs.remove(path) catch {}
+        self.fs.remove(path + "-wal") catch {}
+        self.fs.remove(path + "-shm") catch {}
+        self.fs.remove(path + "-journal") catch {}
+    }
+
+    fn discard(self) -> void {
+        self.clean_stage()
+        self.fs.remove(self.relative(SNAPSHOT_FILE)) catch {}
+        self.fs.remove(self.relative(RECOVERED_DB)) catch {}
+        self.fs.remove(self.name) catch {}
+    }
+}
+
+fn create_verified_backup(db: SqliteDb, directory: String) -> Result[BackupSnapshot, StoreErr] {
+    let scratch = MutIsland[i64].create(LAST_SEQUENCE, 0)
+    defer scratch.destroy()
+    let outcome = scratch.with_mut(|_: ref mut i64| -> Result[BackupSnapshot, StoreErr] {
+        match backup_in_scratch(db, directory) {
+            Ok(snapshot) => { return Ok(scratch.evacuate(snapshot)) },
+            Err(error) => { return Err(scratch.evacuate(error)) },
+        }
+    })
+    return move outcome
+}
+
+fn backup_in_scratch(db: SqliteDb, directory: String) -> Result[BackupSnapshot, StoreErr] {
+    let area = try BackupArea.create(directory)
+    defer area.fs.destroy()
+    let snapshot = publish_snapshot(db, area) catch error {
+        area.discard()
+        return Err(error)
+    }
+    return Ok(snapshot)
+}
+
+fn publish_snapshot(db: SqliteDb, area: BackupArea) -> Result[BackupSnapshot, StoreErr] {
+    try db.backup_to(area.path(STAGED_DB))
+    let report = try verify_path(area.path(STAGED_DB), true)
+    let stage = area.relative(STAGED_DB)
+    let raw = area.fs.read_bytes(stage, LAST_SEQUENCE) catch error { return Err(StoreErr.FileSystem(error)) }
+    defer raw.destroy()
+    area.fs.remove(stage) catch error { return Err(StoreErr.FileSystem(error)) }
+
+    let crc = snapshot_crc32(raw, 0)
+    let digest = u32_encode_le(crc)
+    let envelope = Bytes.from_str(SNAPSHOT_MAGIC) catch error { return Err(StoreErr.from_bytes(error)) }
+    defer envelope.destroy()
+    let mut index = 0
+    while index < digest.len() {
+        let byte = digest.at(index) ?? 0
+        envelope.push_byte(byte) catch error { return Err(StoreErr.from_bytes(error)) }
+        index += 1
+    }
+    envelope.append_bytes(raw) catch error { return Err(StoreErr.from_bytes(error)) }
+    try area.write(SNAPSHOT_FILE, envelope)
+    return Ok(BackupSnapshot { path: area.path(SNAPSHOT_FILE), crc32: crc, report: report })
+}
+
+// Reflected CRC-32 (IEEE), processing two nibbles per input byte.
+fn snapshot_crc32(bytes: Bytes, start: i64) -> u32 {
+    let table: [16]u32 = [
+        0x00000000, 0x1db71064, 0x3b6e20c8, 0x26d930ac,
+        0x76dc4190, 0x6b6b51f4, 0x4db26158, 0x5005713c,
+        0xedb88320, 0xf00f9344, 0xd6d6a3e8, 0xcb61b38c,
+        0x9b64c2b0, 0x86d3d2d4, 0xa00ae278, 0xbdbdf21c,
+    ]
+    let length = bytes.len()
+    let mut pos = start
+    let mut crc: u32 = 0xffffffff
+    while pos < length {
+        let byte = bytes.at(pos) ?? 0
+        crc ^= byte as u32
+        crc = (crc >> 4) ^ table[(crc & 15) as i64]
+        crc = (crc >> 4) ^ table[(crc & 15) as i64]
+        pos += 1
+    }
+    return ~crc
+}
+
+struct SnapshotContents {
+    raw: Bytes,
+    crc32: u32,
+}
+
+fn read_snapshot(path: String) -> Result[SnapshotContents, StoreErr] {
+    if !valid_path(path) || path == ":memory:" { return Err(StoreErr.InvalidInput("expected a backup file path")) }
+    let fs = try open_directory(path_dirname(path))
+    defer fs.destroy()
+    let envelope = fs.read_bytes(path_basename(path), LAST_SEQUENCE) catch error { return Err(StoreErr.FileSystem(error)) }
+    defer envelope.destroy()
+    let header_len = SNAPSHOT_MAGIC.len + 4
+    if envelope.len() <= header_len { return Err(StoreErr.Corrupt("truncated notebook snapshot")) }
+    let magic = Bytes.from_str(SNAPSHOT_MAGIC) catch error { return Err(StoreErr.from_bytes(error)) }
+    defer magic.destroy()
+    if !envelope.starts_with(magic) { return Err(StoreErr.Corrupt("invalid notebook snapshot header")) }
+    let digest = envelope.slice(SNAPSHOT_MAGIC.len, header_len) catch error { return Err(StoreErr.from_bytes(error)) }
+    defer digest.destroy()
+    let expected = u32_decode_le(ByteString.from_bytes(digest)) catch {
+        return Err(StoreErr.Corrupt("invalid notebook snapshot CRC-32 field"))
+    }
+    if snapshot_crc32(envelope, header_len) != expected {
+        return Err(StoreErr.Corrupt("notebook snapshot CRC-32 mismatch"))
+    }
+    let raw = envelope.slice(header_len, envelope.len()) catch error { return Err(StoreErr.from_bytes(error)) }
+    return Ok(SnapshotContents { raw: raw, crc32: expected })
+}
+
+fn check_snapshot(path: String, directory: String, recover: bool) -> Result[BackupSnapshot, StoreErr] {
+    let contents = try read_snapshot(path)
+    defer contents.raw.destroy()
+    let area = try BackupArea.create(directory)
+    defer area.fs.destroy()
+    let result = check_snapshot_in_area(path, contents, area, recover) catch error {
+        area.discard()
+        return Err(error)
+    }
+    if !recover { area.discard() }
+    return Ok(result)
+}
+
+fn check_snapshot_in_area(path: String, contents: SnapshotContents, area: BackupArea,
+    recover: bool) -> Result[BackupSnapshot, StoreErr] {
+    try area.write(STAGED_DB, contents.raw)
+    let report = try verify_path(area.path(STAGED_DB), true)
+    area.clean_stage()
+    if recover {
+        try area.write(RECOVERED_DB, contents.raw)
+        return Ok(BackupSnapshot { path: area.path(RECOVERED_DB), crc32: contents.crc32, report: report })
+    }
+    return Ok(BackupSnapshot { path: path, crc32: contents.crc32, report: report })
+}
+
+fn verify_or_recover(path: String, directory: String, recover: bool) -> Result[BackupSnapshot, StoreErr] {
+    let scratch = MutIsland[i64].create(LAST_SEQUENCE, 0)
+    defer scratch.destroy()
+    let outcome = scratch.with_mut(|_: ref mut i64| -> Result[BackupSnapshot, StoreErr] {
+        match check_snapshot(path, directory, recover) {
+            Ok(snapshot) => { return Ok(scratch.evacuate(snapshot)) },
+            Err(error) => { return Err(scratch.evacuate(error)) },
+        }
+    })
+    return move outcome
+}
+
+// Verify the envelope digest and a private SQLite copy, including FTS postings.
+pub fn verify_backup(path: String, scratch_directory: String) -> Result[BackupSnapshot, StoreErr] {
+    return verify_or_recover(path, scratch_directory, false)
+}
+
+// Publish a fresh database in a private generation directory. The old
+// notebook and any of its journal files are outside the recovery destination.
+pub fn restore_backup(path: String, directory: String) -> Result[RecoveredBackup, StoreErr] {
+    let recovered = try verify_or_recover(path, directory, true)
+    return Ok(RecoveredBackup { path: recovered.path, crc32: recovered.crc32, report: recovered.report })
+}

@@ -1,0 +1,210 @@
+//! Transaction values and shared edit invariants.
+
+package x.text.engine
+
+import ghosts
+import policy
+
+import std.collections.{Vec}
+import x.text.doc.{Block, BlockDelta, BlockKind, Document, InlineContent, Mark, NodeId, Selection, TextPosition}
+import x.text.rules.{TextRange}
+
+pub enum UndoSource {
+    Human,
+    Agent(String),
+    System,
+}
+
+pub enum EngineErr {
+    MissingBlock(NodeId),
+    InvalidRange(NodeId, TextRange),
+    InvalidSelection,
+    InvalidText(NodeId),
+    StaleTextEdit(NodeId, TextRange),
+    InvalidStructure(NodeId),
+    InvalidHistoryCapacity,
+    NoUndo,
+    NoRedo,
+    TimeWentBackwards(u64, u64),
+    IntentSequenceExhausted,
+}
+
+pub enum TxStep {
+    // Replace covers insertion (an empty range) and deletion (empty content).
+    // Coordinates are half-open UTF-8 byte ranges within one block.
+    ReplaceText(NodeId, TextRange, InlineContent),
+    ToggleMark(NodeId, TextRange, Mark),
+    SetMark(NodeId, TextRange, Mark),
+    ClearMark(NodeId, TextRange, Mark),
+    SetSelection(Option[Selection]),
+    // Type over the given range, then collapse selection to the resulting caret.
+    TypeText(NodeId, TextRange, String, RulePolicy),
+    Backspace(NodeId, i64, RulePolicy),
+    // A split retains the left block's children. Join takes adjacent siblings
+    // in left-to-right order, retaining the left ID and appending right children.
+    SplitBlock(NodeId, i64, NodeId),
+    JoinBlocks(NodeId, NodeId),
+    IndentBlock(NodeId),
+    OutdentBlock(NodeId),
+    SetBlockKind(NodeId, BlockKind),
+    EditTable(NodeId, TableEdit),
+    RestoreBlock(BlockRestore),
+    RestoreSiblings(SiblingRestore),
+}
+
+pub type Step = TxStep
+
+// Inverse payloads are produced by the engine for use on the result of the
+// corresponding edit. The original selection retains its direction.
+pub struct BlockRestore {
+    block: Block,
+    selection: Option[Selection],
+    ghosts: Ghosts,
+}
+
+pub struct Transaction {
+    steps: Vec[TxStep],
+    pub source: UndoSource,
+    pub timestamp_ms: u64,
+    pub group: Option[u64],
+}
+
+impl Transaction {
+    pub fn create(steps: []TxStep, source: UndoSource, timestamp_ms: u64) -> Transaction {
+        let owned = Vec[TxStep].with_capacity(steps.len)
+        for step in steps { owned.push(step) }
+        return Transaction { steps: owned, source: source, timestamp_ms: timestamp_ms, group: None }
+    }
+
+    pub fn with_group(self, group: u64) -> Transaction {
+        let mut next = self
+        next.group = Some(group)
+        return next
+    }
+
+    // A transaction owns its step vector. apply retains an independent copy in
+    // the intent log. Callers must destroy it after apply returns, including on error;
+    // temporary transactions must first be bound or passed to an owning helper.
+    pub fn destroy(self) -> void {
+        self.steps.destroy()
+    }
+
+    // Intent records must not alias caller-owned transaction storage.
+    fn copy_for_intent(self) -> Transaction {
+        let copied = Vec[TxStep].with_capacity(self.step_count())
+        for step in self.steps { copied.push(step) }
+        return Transaction {
+            steps: copied, source: self.source, timestamp_ms: self.timestamp_ms, group: self.group,
+        }
+    }
+
+    pub fn step_count(self) -> i64 { return self.steps.len() }
+    pub fn step(self, index: i64) -> Option[TxStep] { return self.steps.get(index) }
+}
+
+pub struct Preview {
+    pub document: Document,
+    pub selection: Option[Selection],
+    pub ghosts: Ghosts,
+    pub inverse: Transaction,
+    pub delta: BlockDelta,
+}
+
+pub type PreviewResult = Result[Preview, EngineErr]
+
+struct EditFrame {
+    document: Document,
+    selection: Option[Selection],
+    ghosts: Ghosts,
+}
+
+struct StepOutcome {
+    frame: EditFrame,
+    inverse: TxStep,
+}
+
+// Tables store cell blocks as direct children in row-major order.
+// Supply existing Block values with fresh IDs when inserting cells.
+pub enum TableEdit {
+    SetCells(BlockList),
+    InsertRow(i64, BlockList),
+    DeleteRow(i64),
+    InsertColumn(i64, BlockList),
+    DeleteColumn(i64),
+    SetCell(i64, i64, InlineContent),
+}
+
+pub struct BlockList {
+    blocks: Vec[Block],
+}
+
+impl BlockList {
+    pub fn create(blocks: []Block) -> BlockList {
+        let owned = Vec[Block].with_capacity(blocks.len)
+        for block in blocks { owned.push(block) }
+        return BlockList { blocks: owned }
+    }
+}
+
+pub struct SiblingRestore {
+    parent: NodeId,
+    start: i64,
+    count: i64,
+    blocks: Vec[Block],
+    selection: Option[Selection],
+    ghosts: Ghosts,
+}
+
+fn get_block(document: Document, id: NodeId) -> Result[Block, EngineErr] {
+    let block = document.block(id) ?? { return Err(EngineErr.MissingBlock(id)) }
+    return Ok(block)
+}
+
+fn validate_selection(document: Document, selection: Option[Selection]) -> Result[void, EngineErr] {
+    if let Some(value) = selection {
+        let _ = value.normalized(document) ?? { return Err(EngineErr.InvalidSelection) }
+    }
+    return Ok(void)
+}
+
+fn replace_block(frame: EditFrame, before: Block, after: Block, selection: Option[Selection])
+    -> Result[StepOutcome, EngineErr] {
+    let document = frame.document.replace_block(after) ?? {
+        return Err(EngineErr.InvalidStructure(after.id()))
+    }
+    try validate_selection(document, selection)
+    return replaced_block(frame, before, document, selection)
+}
+
+fn replaced_block(frame: EditFrame, before: Block, document: Document, selection: Option[Selection])
+    -> Result[StepOutcome, EngineErr] {
+    return Ok(StepOutcome {
+        frame: EditFrame { document: document, selection: selection, ghosts: frame.ghosts },
+        inverse: TxStep.RestoreBlock(BlockRestore {
+            block: before, selection: frame.selection, ghosts: frame.ghosts,
+        }),
+    })
+}
+
+impl StepOutcome {
+    fn with_ghosts(self, ghosts: Ghosts) -> StepOutcome {
+        let mut next = self
+        next.frame.ghosts = ghosts
+        return next
+    }
+}
+
+fn map_replaced_position(position: TextPosition, id: NodeId, range: TextRange, length: i64) -> TextPosition {
+    if !position.block_id.equals(id) || position.byte_offset < range.start { return position }
+    let tail = if position.byte_offset > range.end { position.byte_offset - range.end } else { 0 }
+    return TextPosition.create(id, range.start + length + tail)
+}
+
+fn map_text_replacement(selection: Option[Selection], id: NodeId, range: TextRange, length: i64)
+    -> Option[Selection] {
+    if let Some(Selection.Text(anchor, focus)) = selection {
+        return Some(Selection.Text(map_replaced_position(anchor, id, range, length),
+            map_replaced_position(focus, id, range, length)))
+    }
+    return selection
+}

@@ -1,0 +1,158 @@
+//! Scoped FTS5 search, highlighting, and transactional index updates.
+
+package tests.store
+
+import support
+
+import std.text.{byte_slice}
+import x.sqlite.{SqliteDb}
+import x.text.doc.{Block, BlockKind, Document, InlineContent, InlineSpan, Mark, MarkSet, NodeId}
+import x.text.store.{
+    ParentScope, QueryFilter, SearchMatch, SearchTarget, SnippetField, Store, StoreErr,
+    TextQuery, verify_store,
+}
+
+fn verify_search_fields() {
+    let store = require_store(Store.open(":memory:"))
+    defer require_ok(store.close())
+    let paragraph = some(InlineSpan.create("你好 <ktext-open> café blue sky; #topic/世界 #topic/世界",
+        MarkSet.from_marks([Mark.InlineTag("topic/世界"), Mark.InlineTag("editorial"), Mark.Link("https://example.test/archive")])))
+    let nested = Block.leaf(NodeId.create(7), BlockKind.Paragraph, InlineContent.create([paragraph]))
+    let container = some(Block.create(NodeId.create(6), BlockKind.Quote, InlineContent.empty(), [nested]))
+    let doc = some(Document.create([container, block_text(9, "blue sky #other")]))
+    require_store(store.create_note("a", "Travel blue sky", "", doc))
+    require_store(store.create_note("b", "Other", "", some(Document.create([block_text(7, "blue sky #topic/世界")]))))
+
+    let titles = require_store(store.search(QueryFilter { text: Some(TextQuery.Fts("title:travel")) }))
+    assert_eq(titles.len(), 1)
+    let title = some(titles.first())
+    assert_eq(title.target, SearchTarget.Title)
+    assert_eq(title.field, SnippetField.Title)
+    assert_eq(title.matches.get(0), Some(SearchMatch { start: 0, end: 6 }))
+    assert_eq(title.snippet, "Travel blue sky")
+
+    let tagged = require_store(store.search(QueryFilter {
+        text: Some(TextQuery.Phrase("cafe blue")), tag: Some("#topic/世界"), note_id: Some("a"),
+        parent: ParentScope.ChildrenOf(NodeId.create(6)),
+    }))
+    assert_eq(tagged.len(), 1)
+    let hit = some(tagged.first())
+    assert_eq(hit.target, SearchTarget.Block(NodeId.create(7), NodeId.create(6)))
+    assert_eq(hit.field, SnippetField.BlockText)
+    assert_eq(hit.snippet, paragraph.text())
+    assert_eq(hit.matches.len(), 1)
+    let span = some(hit.matches.first())
+    assert_eq(byte_slice(hit.snippet, span.start, span.end), "café blue")
+
+    let attrs = require_store(store.search(QueryFilter { text: Some(TextQuery.Fts("attributes:archive")) }))
+    assert_eq(attrs.len(), 1)
+    let attribute = some(attrs.first())
+    assert_eq(attribute.field, SnippetField.Attributes)
+    let span_match = some(attribute.matches.first())
+    assert_eq(byte_slice(attribute.snippet, span_match.start, span_match.end), "archive")
+
+    assert_eq(require_store(store.search(QueryFilter { tag: Some("editorial") })).len(), 1)
+    assert_eq(require_store(store.search(QueryFilter { tag: Some("topic/世界") })).len(), 2)
+    assert_eq(require_store(store.search(QueryFilter { tag: Some("topic") })).len(), 0)
+    assert_eq(require_store(store.search(QueryFilter { tag: Some("Topic/世界") })).len(), 0)
+    let roots = require_store(store.search(QueryFilter { tag: Some("topic/世界"), parent: ParentScope.Roots }))
+    assert_eq(roots.len(), 1)
+    assert_eq(some(roots.first()).note_id, "b")
+}
+
+fn verify_search_pagination() {
+    let store = require_store(Store.open(":memory:"))
+    defer require_ok(store.close())
+    let doc = some(Document.create([block_text(18446744073709551615, "same"), block_text(1, "same")]))
+    require_store(store.create_note("z", "same", "", doc))
+    require_store(store.create_note("a' --", "same", "", doc))
+    let page = require_store(store.search(QueryFilter { note_id: Some("a' --"), limit: 2, offset: 1 }))
+    assert_eq(page.len(), 2)
+    assert_eq(some(page.get(0)).target, SearchTarget.Block(NodeId.create(1), NodeId.nil()))
+    assert_eq(some(page.get(1)).target, SearchTarget.Block(NodeId.create(18446744073709551615), NodeId.nil()))
+    let first = require_store(store.search(QueryFilter { text: Some(TextQuery.Phrase("same")), limit: 3 }))
+    let second = require_store(store.search(QueryFilter { text: Some(TextQuery.Phrase("same")), limit: 2, offset: 1 }))
+    assert_eq(first.len(), 3)
+    assert_eq(second.len(), 2)
+    assert_eq(some(first.get(1)).target, some(second.get(0)).target)
+    assert_eq(some(first.get(2)).note_id, some(second.get(1)).note_id)
+    assert_eq(require_store(store.search(QueryFilter { text: Some(TextQuery.Phrase("same\" OR *")), limit: 1 })).len(), 0)
+
+    let bad = store.search(QueryFilter { text: Some(TextQuery.Fts("same OR (")) }) catch error {
+        match error { StoreErr.InvalidQuery(_) => {}, _ => { assert_msg(false, "expected typed FTS syntax error") } }
+        first
+    }
+    assert_eq(bad.len(), first.len())
+    let negative = store.search(QueryFilter { offset: -1 }) catch error {
+        match error { StoreErr.InvalidQuery(_) => {}, _ => { assert_msg(false, "expected pagination error") } }
+        first
+    }
+    assert_eq(negative.len(), first.len())
+}
+
+fn verify_search_updates() {
+    let store = require_store(Store.open(":memory:"))
+    defer require_ok(store.close())
+    let before = some(Document.create([block_text(1, "before #original"), block_text(2, "vanishing")]))
+    let initial = require_store(store.create_note("doc", "Archive", "", before))
+    assert_eq(require_store(store.search(QueryFilter { text: Some(TextQuery.Phrase("Archive")) })).len(), 1)
+    assert_eq(require_store(store.search(QueryFilter { tag: Some("original") })).len(), 1)
+
+    let changed = some(before.replace_block(block_text(1, "changed #current")))
+    let after = some(changed.remove_root(1))
+    let edit = require_store(store.apply_edit("doc", initial.version, before, after))
+    let version = require_store(store.update_note("doc", edit.version, "Active", "{}"))
+    assert_eq(require_store(store.search(QueryFilter { text: Some(TextQuery.Fts("archive OR before OR vanishing")) })).len(), 0)
+    assert_eq(require_store(store.search(QueryFilter { tag: Some("original") })).len(), 0)
+    assert_eq(require_store(store.search(QueryFilter { text: Some(TextQuery.Phrase("Active")) })).len(), 1)
+    assert_eq(require_store(store.search(QueryFilter { tag: Some("current") })).len(), 1)
+
+    require_store(store.delete_note("doc", version))
+    assert_eq(require_store(store.search(QueryFilter { text: Some(TextQuery.Fts("active OR changed")) })).len(), 0)
+    assert_eq(require_store(store.search(QueryFilter { tag: Some("current") })).len(), 0)
+}
+
+fn verify_missing_triggers() {
+    let directory = TestDirectory.create()
+    defer directory.close()
+    defer directory.remove("triggers.sqlite")
+    let path = directory.path("triggers.sqlite")
+    let store = require_store(Store.open(path))
+    let doc = some(Document.create([block_text(1, "postings remain intact")]))
+    require_store(store.create_note("trigger", "", "", doc))
+    assert_eq(require_store(store.search(QueryFilter { text: Some(TextQuery.Phrase("postings")) })).len(), 1)
+    require_ok(store.close())
+
+    let editor = require(SqliteDb.open(path))
+    require(editor.exec("DROP TRIGGER blocks_fts_insert"))
+    require_ok(editor.close())
+
+    match verify_store(path) {
+        Err(StoreErr.Corrupt(_)) => {},
+        _ => { assert_msg(false, "verification rejects a missing FTS trigger") },
+    }
+    match Store.open(path) {
+        Err(StoreErr.Corrupt(_)) => {},
+        Ok(reopened) => {
+            reopened.close() catch {}
+            assert_msg(false, "reopen rejects a missing FTS trigger")
+        },
+        Err(_) => { assert_msg(false, "unexpected reopen error") },
+    }
+}
+
+@test("FTS5 indexes note titles, text, explicit tags, and link attributes")
+fn __test_tests_store_search_test_0_4() -> void { verify_search_fields() }
+@test("search pagination is deterministic and query values are bound")
+fn __test_tests_store_search_test_0_5() -> void { verify_search_pagination() }
+@test("search updates after block replacement, removal, note rename, and deletion")
+fn __test_tests_store_search_test_0_6() -> void { verify_search_updates() }
+@test("missing FTS triggers are rejected on reopen and verification")
+fn __test_tests_store_search_test_0_7() -> void { verify_missing_triggers() }
+
+fn main() {
+    verify_search_fields()
+    verify_search_pagination()
+    verify_search_updates()
+    verify_missing_triggers()
+}

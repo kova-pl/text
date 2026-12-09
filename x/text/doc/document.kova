@@ -1,0 +1,206 @@
+//! Ordered document snapshots with indexed access and persistent edits.
+
+package x.text.doc
+
+import std.collections.{HashMap, Vec}
+import std.mem.{ArenaMgr}
+
+// All snapshots and blocks referenced by them must outlive their use. When
+// using an arena, keep it alive for the complete lifetime of shared snapshots.
+pub struct Document {
+    roots: Vec[NodeId],
+    root_order_hash: u64,
+    index: BlockIndex,
+}
+
+impl Document {
+    pub fn empty() -> Document {
+        return Document.with_root_order(Vec[NodeId].create(), BlockIndex.empty())
+    }
+
+    // Each block ID must be unique across the entire document.
+    pub fn create(roots: []Block) -> Option[Document] {
+        let empty_index = BlockIndex.empty()
+        if !validate_roots(empty_index, roots) { return None }
+        let ids = Vec[NodeId].with_capacity(roots.len)
+        let mut index = empty_index
+        for root in roots {
+            index = index.add_subtree(root, NodeId.nil())
+            ids.push(root.id())
+        }
+        return Some(Document.with_root_order(ids, index))
+    }
+
+    fn with_root_order(roots: Vec[NodeId], index: BlockIndex) -> Document {
+        let mut hash = mix_hash(FNV_OFFSET, roots.len() as u64)
+        for root in roots { hash = mix_hash(hash, root.raw) }
+        return Document { roots: roots, root_order_hash: hash, index: index }
+    }
+
+    pub fn root_count(self) -> i64 { return self.roots.len() }
+
+    pub fn root(self, index: i64) -> Option[Block] {
+        let id = self.roots.get(index) ?? { return None }
+        return self.block(id)
+    }
+
+    pub fn block(self, id: NodeId) -> Option[Block] {
+        let entry = self.index.get(id) ?? { return None }
+        return Some(entry.block)
+    }
+
+    // A root has the nil parent. An unknown ID returns None.
+    pub fn parent_id(self, id: NodeId) -> Option[NodeId] {
+        let entry = self.index.get(id) ?? { return None }
+        return Some(entry.parent)
+    }
+
+    pub fn hash(self) -> u64 { return mix_hash(self.root_order_hash, self.index.digest) }
+
+    pub fn equals(self, other: Document) -> bool {
+        if self.hash() != other.hash() || self.root_count() != other.root_count() { return false }
+        if self.index.storage == other.index.storage && self.roots == other.roots { return true }
+        let mut index = 0
+        while index < self.root_count() {
+            let left = self.root(index) ?? { return false }
+            let right = other.root(index) ?? { return false }
+            if !left.equals(right) { return false }
+            index += 1
+        }
+        return true
+    }
+
+    // Replace an existing block while preserving its ID and position.
+    // Copies the child vectors along the ancestor path and shares other subtrees.
+    pub fn replace_block(self, replacement: Block) -> Option[Document] {
+        let old = self.index.get(replacement.id()) ?? { return None }
+        if old.block.equals(replacement) { return Some(self) }
+
+        let mut index = self.index
+        if old.block.children.blocks != replacement.children.blocks {
+            let removed = Vec[Block].try_owned_with_capacity(0) ?? { return None }
+            defer removed.destroy()
+            let added = Vec[IndexedBlock].try_owned_with_capacity(0) ?? { return None }
+            defer added.destroy()
+            let updated = Vec[IndexedBlock].try_owned_with_capacity(0) ?? { return None }
+            defer updated.destroy()
+            if !validate_child_edits(self.index, old.block, replacement, removed, added, updated) { return None }
+            for block in removed { index = index.remove_subtree(block) }
+            for entry in updated { index = index.put(entry, 1) }
+            for entry in added {
+                index = index.add_subtree(entry.block, entry.parent)
+            }
+        }
+        index = index.put(IndexedBlock { block: replacement, parent: old.parent }, 1)
+        let mut changed = replacement
+        let mut parent_id = old.parent
+        while !parent_id.is_nil() {
+            let ancestor = self.index.get(parent_id) ?? { return None }
+            changed = ancestor.block.with_child_replaced(changed)
+            index = index.put(IndexedBlock { block: changed, parent: ancestor.parent }, 1)
+            parent_id = ancestor.parent
+        }
+        return Some(Document { roots: self.roots, root_order_hash: self.root_order_hash, index: index })
+    }
+
+    pub fn insert_root(self, position: i64, block: Block) -> Option[Document] {
+        if position < 0 || position > self.root_count() { return None }
+        if !self.index.can_add_subtree(block) { return None }
+        let index = self.index.add_subtree(block, NodeId.nil())
+        let roots = Vec[NodeId].with_capacity(self.root_count() + 1)
+        let mut cursor = 0
+        while cursor < position {
+            roots.push(self.roots[cursor])
+            cursor += 1
+        }
+        roots.push(block.id())
+        while cursor < self.root_count() {
+            roots.push(self.roots[cursor])
+            cursor += 1
+        }
+        return Some(Document.with_root_order(roots, index))
+    }
+
+    pub fn remove_root(self, position: i64) -> Option[Document] {
+        let root = self.root(position) ?? { return None }
+        let roots = self.roots.clone()
+        roots.remove(position)
+        return Some(Document.with_root_order(roots, self.index.remove_subtree(root)))
+    }
+
+    // The destination is the root's index in the resulting document.
+    pub fn move_root(self, from: i64, to: i64) -> Option[Document] {
+        let count = self.root_count()
+        if from < 0 || from >= count || to < 0 || to >= count { return None }
+        if from == to { return Some(self) }
+        let roots = self.roots.clone()
+        let moved = roots[from]
+        let step = if from < to { 1 } else { -1 }
+        let mut cursor = from
+        while cursor != to {
+            roots.set(cursor, roots[cursor + step])
+            cursor += step
+        }
+        roots.set(to, moved)
+        return Some(Document.with_root_order(roots, self.index))
+    }
+}
+
+fn validate_roots(index: BlockIndex, roots: []Block) -> bool {
+    if roots.len == 0 { return true }
+    if roots.len == 1 { return index.can_add_subtree(roots[0]) }
+    let scratch = ArenaMgr.create(SCRATCH_ARENA_BUDGET)
+    defer scratch.destroy()
+    with (mem: scratch) {
+        let ids = HashMap[u64, bool].with_capacity(roots.len)
+        for root in roots {
+            if !index.validate_subtree(root, ids) { return false }
+        }
+    }
+    return true
+}
+
+fn validate_child_edits(index: BlockIndex, before: Block, after: Block, removed: Vec[Block],
+    added: Vec[IndexedBlock], updated: Vec[IndexedBlock]) -> bool {
+    let scratch = ArenaMgr.create(SCRATCH_ARENA_BUDGET)
+    defer scratch.destroy()
+    with (mem: scratch) {
+        collect_child_edits(before, after, removed, added, updated)
+        if added.is_empty() { return true }
+        let ids = HashMap[u64, bool].create()
+        for block in removed { record_removed_ids(block, ids) }
+        for entry in added {
+            if !index.validate_subtree(entry.block, ids) { return false }
+        }
+    }
+    return true
+}
+
+fn record_removed_ids(root: Block, ids: HashMap[u64, bool]) -> void {
+    ids.insert(root.id().raw, false)
+    for child in root.children.blocks { record_removed_ids(child, ids) }
+}
+
+// Match children by stable ID. Gather removals first so the update can move
+// blocks between parents within the replacement subtree.
+fn collect_child_edits(before: Block, after: Block, removed: Vec[Block],
+    added: Vec[IndexedBlock], updated: Vec[IndexedBlock]) -> void {
+    if before.children.blocks == after.children.blocks { return }
+    let unmatched = HashMap[u64, Block].with_capacity(before.child_count())
+    defer unmatched.destroy()
+    for child in before.children.blocks {
+        unmatched.insert(child.id().raw, child)
+    }
+    for child in after.children.blocks {
+        let entry = IndexedBlock { block: child, parent: after.id() }
+        if let Some(previous) = unmatched.remove(child.id().raw) {
+            if !previous.equals(child) {
+                updated.push(entry)
+                collect_child_edits(previous, child, removed, added, updated)
+            }
+        } else {
+            added.push(entry)
+        }
+    }
+    for entry in unmatched { removed.push(entry.value) }
+}

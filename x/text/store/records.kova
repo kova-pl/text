@@ -1,0 +1,121 @@
+//! Reconstruction of immutable documents from stored notes and blocks.
+
+package x.text.store
+
+import database
+
+import std.collections.{HashMap, Vec}
+import x.sqlite.{SqliteDb, SqliteRows, SqliteValue}
+import x.text.doc.{Block, Document, NodeId}
+
+// Documents are stored recursively. Bound both construction and verification
+// so a corrupt on-disk parent chain cannot exhaust the native stack.
+pub const MAX_DOCUMENT_DEPTH = 64
+
+pub struct NoteVersion {
+    pub revision: i64,
+    pub intent_seq: i64,
+}
+
+pub struct Note {
+    pub note_id: String,
+    pub title: String,
+    // Opaque UTF-8 text, for example JSON supplied by the editor.
+    pub metadata: String,
+    pub version: NoteVersion,
+    pub document: Document,
+}
+
+struct StoredVersion {
+    version: NoteVersion,
+    doc_hash: u64,
+}
+
+fn read_version(rows: SqliteRows, revision_column: i64) -> Result[StoredVersion, StoreErr] {
+    let revision = try integer(rows, 0, revision_column)
+    let intent = try integer(rows, 0, revision_column + 1)
+    let hash = try integer(rows, 0, revision_column + 2)
+    if revision <= 0 || intent < revision { return Err(StoreErr.Corrupt("invalid note version")) }
+    return Ok(StoredVersion { version: NoteVersion { revision: revision, intent_seq: intent }, doc_hash: hash as u64 })
+}
+
+fn load_note(db: SqliteDb, note_id: String) -> Result[Note, StoreErr] {
+    let rows = try query_rows(db, "SELECT title, metadata, revision, intent_seq, doc_hash FROM notes WHERE note_id=?1",
+        [SqliteValue.Text(note_id)])
+    defer rows.destroy()
+    if rows.row_count() == 0 { return Err(StoreErr.NotFound) }
+    let stored = try read_version(rows, 2)
+    let document = try load_document(db, note_id)
+    if document.hash() != stored.doc_hash { return Err(StoreErr.Corrupt("document hash mismatch")) }
+    return Ok(Note {
+        note_id: note_id, title: try stored_text(rows, 0, 0), metadata: try stored_text(rows, 0, 1),
+        version: stored.version, document: document,
+    })
+}
+
+fn load_document(db: SqliteDb, note_id: String) -> Result[Document, StoreErr] {
+    let scope = [SqliteValue.Text(note_id)]
+    let order = try query_rows(db, "SELECT ids FROM root_order WHERE note_id=?1", scope)
+    defer order.destroy()
+    let order_bytes = order.get_bytes(0, 0) ?? { return Err(StoreErr.Corrupt("missing root order record")) }
+    let ids = try decode_roots(order_bytes)
+    defer ids.destroy()
+
+    let rows = try query_rows(db, "SELECT block_id, parent_id, payload FROM blocks WHERE note_id=?1", scope)
+    defer rows.destroy()
+    let indices = HashMap[u64, i64].with_capacity(rows.row_count())
+    defer indices.destroy()
+    let mut row = 0
+    while row < rows.row_count() {
+        let id = (try integer(rows, row, 0)) as u64
+        if id == 0 || indices.get(id) != None { return Err(StoreErr.Corrupt("invalid block ID")) }
+        indices.insert(id, row)
+        row += 1
+    }
+    let roots = Vec[Block].with_capacity(ids.len())
+    defer roots.destroy()
+    for id in ids { roots.push(try load_block(rows, indices, id, NodeId.nil(), 1)) }
+    if indices.len() != 0 { return Err(StoreErr.Corrupt("unreachable blocks")) }
+    let result = try with_slice[Block, Option[Document]](roots, |items| Document.create(items))
+    let document = result ?? { return Err(StoreErr.Corrupt("invalid document tree")) }
+    return Ok(document)
+}
+
+fn load_block(rows: SqliteRows, indices: HashMap[u64, i64], id: NodeId, parent: NodeId,
+    depth: i64) -> Result[Block, StoreErr] {
+    if depth > MAX_DOCUMENT_DEPTH { return Err(StoreErr.Corrupt("document nesting exceeds its limit")) }
+    let row = indices.remove(id.raw) ?? { return Err(StoreErr.Corrupt("missing or repeated block")) }
+    if (try integer(rows, row, 1)) as u64 != parent.raw { return Err(StoreErr.Corrupt("block parent mismatch")) }
+    let bytes = rows.get_bytes(row, 2) ?? { return Err(StoreErr.Corrupt("missing block payload")) }
+    let record = try decode_block(bytes)
+    defer record.children.destroy()
+    let children = Vec[Block].with_capacity(record.children.len())
+    defer children.destroy()
+    for child in record.children { children.push(try load_block(rows, indices, child, id, depth + 1)) }
+    let kind = record.kind
+    let inline = record.inline
+    let result = try with_slice[Block, Option[Block]](children, |items| Block.create(id, kind, inline, items))
+    let block = result ?? { return Err(StoreErr.Corrupt("invalid block")) }
+    return Ok(block)
+}
+
+fn validate_document_depth(document: Document) -> Result[void, StoreErr] {
+    let mut pos = 0
+    while pos < document.root_count() {
+        let root = document.root(pos) ?? { return Err(StoreErr.Corrupt("missing root")) }
+        try validate_block_depth(root, 1)
+        pos += 1
+    }
+    return Ok(void)
+}
+
+fn validate_block_depth(block: Block, depth: i64) -> Result[void, StoreErr] {
+    if depth > MAX_DOCUMENT_DEPTH { return Err(StoreErr.InvalidInput("document nesting exceeds its limit")) }
+    let mut pos = 0
+    while pos < block.child_count() {
+        let child = block.child(pos) ?? { return Err(StoreErr.Corrupt("missing child")) }
+        try validate_block_depth(child, depth + 1)
+        pos += 1
+    }
+    return Ok(void)
+}

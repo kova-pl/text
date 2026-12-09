@@ -1,0 +1,331 @@
+//! Markdown round-trip and parser recovery tests.
+
+package tests.export.markdown
+
+import std.text.{byte_slice, contains, repeat}
+import x.text.doc.{Block, BlockKind, Document, InlineContent, InlineSpan, Mark, MarkSet, NodeId}
+import x.text.export.{document_with_frontmatter, export_html, export_markdown, export_pdf, frontmatter_text, import_markdown}
+
+@test("Markdown round-trips YAML, rich text, and structured blocks")
+fn __test_tests_export_markdown_test_0_75() -> void { markdown_round_trip() }
+@test("List payloads survive Markdown import and all list exports")
+fn __test_tests_export_markdown_test_0_76() -> void { list_payloads() }
+@test("Markdown recovers from invalid UTF-8 and broken delimiters")
+fn __test_tests_export_markdown_test_0_77() -> void { markdown_recovery() }
+@test("Markdown consumes indented quote-like text and keeps parsing")
+fn __test_tests_export_markdown_test_0_78() -> void { markdown_quote_indentation() }
+@test("Markdown preserves escaped table cells and normalized rich runs")
+fn __test_tests_export_markdown_test_0_79() -> void { markdown_escaping() }
+
+@test("Markdown preserves linked code spans and multiline code payloads")
+fn __test_tests_export_markdown_test_0_80() -> void { markdown_linked_code() }
+@test("Markdown keeps inline TeX opaque and round-trips its delimiters")
+fn __test_tests_export_markdown_test_0_81() -> void { markdown_inline_math() }
+@test("Markdown emits paragraph and heading descendants in document order")
+fn __test_tests_export_markdown_test_0_82() -> void { markdown_descendants() }
+
+fn markdown_round_trip() {
+    let source = "﻿---\r\ntitle: \"A 文\"\r\nlabels: [one, two]\r\n# keep this\r\n---\r\n\r\n" +
+        "# Heading\n\nA **bold**, _italic_, `code`, ~~old~~, ==highlight==, [link](https://example.test), #文/tag and $x+y$.\n\n" +
+        "- first\n  - nested\n- second\n\n1. ordered\n2. second\n\n- [X] complete\n- [ ] open\n\n" +
+        "> A quote\n>\n> Second paragraph\n\n> [!NOTE] **Remember**\n> A detail\n\n" +
+        "````keel\nlet f = ```\n````\n\n$$\nx^2\n$$\n\n" +
+        "| Left | Right |\n| :--- | ---: |\n| **cell** | a\\|b |\n\n" +
+        "---\n\n![alt](plot.svg)\n: Figure caption\n"
+    let document = import_markdown(source)
+    assert_eq(frontmatter_text(document) ?? "", "title: \"A 文\"\nlabels: [one, two]\n# keep this")
+    assert_eq(document.root_count(), 13)
+    let paragraph = document.root(2) ?? { return assert_msg(false, "missing paragraph") }
+    let bold = paragraph.inline().span(1) ?? { return assert_msg(false, "missing bold span") }
+    assert_msg(bold.marks().contains(Mark.Bold), "bold mark parsed")
+    assert_eq(bold.text(), "bold")
+    let list = document.root(3) ?? { return assert_msg(false, "missing list") }
+    let first = list.child(0) ?? { return assert_msg(false, "missing first item") }
+    assert_eq(first.child_count(), 1)
+    let figure = document.root(12) ?? { return assert_msg(false, "missing figure") }
+    assert_msg(figure.kind() == BlockKind.Figure("plot.svg", "Figure caption"), "figure kind and caption")
+    assert_eq(figure.inline().text(), "alt")
+    let normalized = export_markdown(document)
+    let again = import_markdown(normalized)
+    assert_eq(export_markdown(again), normalized)
+    assert_msg(document.equals(again), "normalized Markdown preserves supported AST shapes")
+    let changed = document_with_frontmatter(document, "title: updated")
+    assert_eq(changed.root_count(), document.root_count())
+    assert_eq(frontmatter_text(changed) ?? "", "title: updated")
+    assert_eq(frontmatter_text(document) ?? "", "title: \"A 文\"\nlabels: [one, two]\n# keep this")
+}
+
+fn markdown_recovery() {
+    let invalid = byte_slice("é", 1, 2)
+    let parsed = import_markdown("text " + invalid + " after\r\n\r\n**unclosed [link](oops\n\n```rust\nlet x = 1;")
+    assert_eq(parsed.root_count(), 3)
+    let first = parsed.root(0) ?? { return assert_msg(false, "missing repaired text") }
+    assert_eq(first.inline().text(), "text � after")
+    let second = parsed.root(1) ?? { return assert_msg(false, "missing broken inline text") }
+    assert_eq(second.inline().text(), "**unclosed [link](oops")
+    let fence = parsed.root(2) ?? { return assert_msg(false, "missing open code fence") }
+    assert_msg(fence.kind() == BlockKind.CodeFence("rust"), "unterminated fence retains code")
+    assert_eq(fence.inline().text(), "let x = 1;")
+    let broken_yaml = import_markdown("---\nname: missing closer")
+    assert_eq(broken_yaml.root_count(), 2)
+    assert_msg(frontmatter_text(broken_yaml) == None, "unterminated YAML falls back to Markdown")
+    let nested = import_markdown(repeat("> ", 4000) + "deep\n")
+    assert_eq(nested.root_count(), 1)
+    let malformed = repeat("[", 8192) + "no closing delimiter"
+    let brackets = import_markdown(malformed)
+    let block = brackets.root(0) ?? { return assert_msg(false, "missing bracket text") }
+    assert_eq(block.inline().text(), malformed)
+}
+
+fn markdown_quote_indentation() {
+    let document = import_markdown("    > literal\n\nfirst\n    > continuation\n\n   > quoted\n\n# After\n")
+    assert_eq(document.root_count(), 4)
+    let literal = document.root(0) ?? { return assert_msg(false, "missing indented text") }
+    assert_msg(literal.kind() == BlockKind.Paragraph, "four spaces keep the quote marker literal")
+    assert_eq(literal.inline().text(), "    > literal")
+    let paragraph = document.root(1) ?? { return assert_msg(false, "missing paragraph") }
+    assert_eq(paragraph.inline().text(), "first\n    > continuation")
+    let quote = document.root(2) ?? { return assert_msg(false, "missing quote") }
+    assert_msg(quote.kind() == BlockKind.Quote, "three spaces permit a quote")
+    let quoted = quote.child(0) ?? { return assert_msg(false, "missing quoted text") }
+    assert_eq(quoted.inline().text(), "quoted")
+    let after = document.root(3) ?? { return assert_msg(false, "missing following heading") }
+    assert_msg(after.kind() == BlockKind.Heading(1), "parsing continues past the quote")
+}
+
+fn markdown_escaping() {
+    let source = "Setext\n======\n\n\\> literal\n\n\\#literal &#32;_spaced&#32;_ &lt;doc&gt; **_both_**\n\n" +
+        "| head | value |\n| --- | --- |\n| `x\\|y` | a\\|b |\n\n![a\\]b](<plot (2).svg>)\n"
+    let document = import_markdown(source)
+    let normalized = export_markdown(document)
+    assert_msg(contains(normalized, "# Setext"), "normalize Setext headings")
+    assert_msg(contains(normalized, "`x\\|y`"), "code pipe is protected in tables")
+    assert_msg(contains(normalized, "plot&#32;(2).svg"), "figure destination escapes whitespace")
+    assert_msg(document.equals(import_markdown(normalized)), "escaped content round-trips")
+}
+
+fn markdown_linked_code() {
+    let linked = import_markdown("[`a]b`](https://example.test)")
+    let paragraph = linked.root(0) ?? { return assert_msg(false, "linked paragraph") }
+    let span = paragraph.inline().span(0) ?? { return assert_msg(false, "linked code span") }
+    assert_eq(span.text(), "a]b")
+    assert_msg(span.marks().contains(Mark.Code), "brackets inside code are literal")
+    assert_msg(span.marks().contains(Mark.Link("https://example.test")), "code stays inside the link")
+
+    let marks = MarkSet.from_marks([Mark.Code, Mark.Bold, Mark.Link("https://example.test")])
+    let inline = InlineSpan.create("first\n- second\r\n[&|] \\ </code>", marks) ?? {
+        return assert_msg(false, "multiline inline code fixture")
+    }
+    let block = Block.leaf(NodeId.create(1), BlockKind.Paragraph, InlineContent.create([inline]))
+    let document = Document.create([block]) ?? { return assert_msg(false, "multiline code document") }
+    let markdown = export_markdown(document)
+    assert_msg(contains(markdown, "<code>first&#10;- second&#13;&#10;"), "no physical line breaks in code span")
+    assert_msg(document.equals(import_markdown(markdown)), "linked multiline code and marks round-trip")
+}
+
+fn markdown_inline_math() {
+    let cyclic = import_markdown("[$1](a)$x $2](b)$](u)")
+    let cyclic_paragraph = cyclic.root(0) ?? { return assert_msg(false, "missing cyclic paragraph") }
+    assert_eq(cyclic_paragraph.inline().text(), "[1](a)x 2](b)](u)")
+    assert_eq(export_markdown(cyclic), "\\[$1](a)$x $2](b)$\\](u)\n")
+    assert_msg(cyclic.equals(import_markdown(export_markdown(cyclic))),
+        "alternating provisional math probes recover and round-trip")
+    let escaped = import_markdown("$\\{x\\}$")
+    let formula = escaped.root(0) ?? { return assert_msg(false, "missing escaped formula") }
+    assert_eq(formula.inline().text(), "\\{x\\}")
+
+    let tex = "\\{x_y\\} + \\$5 \\\\ a &amp; b ** ] `"
+    let link = "https://example.test"
+    let source = "[**$" + tex + "$**](" + link + ")"
+    let document = import_markdown(source)
+    let paragraph = document.root(0) ?? { return assert_msg(false, "missing math paragraph") }
+    assert_eq(paragraph.inline().span_count(), 1)
+    let span = paragraph.inline().span(0) ?? { return assert_msg(false, "missing TeX span") }
+    assert_eq(span.text(), tex)
+    assert_msg(span.marks().equals(MarkSet.from_marks([Mark.InlineMath, Mark.Bold, Mark.Link(link)])),
+        "math retains the marks outside the delimiters")
+    assert_eq(export_markdown(document), source + "\n")
+
+    let markup = import_markdown("$x<i>y</i>$")
+    let safe = export_markdown(markup)
+    assert_msg(contains(safe, "x&lt;i&gt;y&lt;/i&gt;"), "literal markup in math stays escaped on export")
+    assert_msg(markup.equals(import_markdown(safe)), "escaped markup remains part of the formula")
+
+    let table = import_markdown("| head |\n| --- |\n| $a\\\\\\|b$ |")
+    let grid = table.root(0) ?? { return assert_msg(false, "missing math table") }
+    let cell = grid.child(1) ?? { return assert_msg(false, "missing math cell") }
+    assert_eq(cell.inline().text(), "a\\|b")
+    assert_msg(table.equals(import_markdown(export_markdown(table))), "escaped table pipes preserve TeX backslashes")
+
+    let adjacent = import_markdown("[US$5](a) [US$6](b)")
+    let links = adjacent.root(0) ?? { return assert_msg(false, "missing adjacent links") }
+    assert_eq(links.inline().span_count(), 3)
+    let first = links.inline().span(0) ?? { return assert_msg(false, "missing first link") }
+    assert_eq(first.text(), "US$5")
+    assert_msg(first.marks().equals(MarkSet.from_marks([Mark.Link("a")])), "first link keeps its destination")
+    let second = links.inline().span(2) ?? { return assert_msg(false, "missing second link") }
+    assert_eq(second.text(), "US$6")
+    assert_msg(second.marks().equals(MarkSet.from_marks([Mark.Link("b")])), "second link keeps its destination")
+    assert_msg(adjacent.equals(import_markdown(export_markdown(adjacent))), "adjacent links round-trip")
+
+    let linked_math = import_markdown("[$a](b)$](u)")
+    let math_link = linked_math.root(0) ?? { return assert_msg(false, "missing linked math paragraph") }
+    assert_eq(math_link.inline().span_count(), 1)
+    let math = math_link.inline().span(0) ?? { return assert_msg(false, "missing linked math span") }
+    assert_eq(math.text(), "a](b)")
+    assert_msg(math.marks().equals(MarkSet.from_marks([Mark.InlineMath, Mark.Link("u")])),
+        "math owns its interior link-like text and keeps the destination")
+    assert_msg(linked_math.equals(import_markdown(export_markdown(linked_math))), "linked math round-trips")
+
+    let digit_math = import_markdown("[$1](b)$](u)")
+    let digit_link = digit_math.root(0) ?? { return assert_msg(false, "missing digit-linked math paragraph") }
+    assert_eq(digit_link.inline().span_count(), 1)
+    let digit_span = digit_link.inline().span(0) ?? { return assert_msg(false, "missing digit-linked math span") }
+    assert_eq(digit_span.text(), "1](b)")
+    assert_msg(digit_span.marks().equals(MarkSet.from_marks([Mark.InlineMath, Mark.Link("u")])),
+        "digit-leading math keeps its interior link-like text and enclosing destination")
+    assert_msg(digit_math.equals(import_markdown(export_markdown(digit_math))),
+        "digit-leading linked math round-trips")
+
+    let trailing_digit = import_markdown("[$a](b)$2](u)")
+    let trailing_paragraph = trailing_digit.root(0) ?? { return assert_msg(false, "missing trailing-digit paragraph") }
+    assert_eq(trailing_paragraph.inline().span_count(), 2)
+    let trailing_math = trailing_paragraph.inline().span(0) ?? {
+        return assert_msg(false, "missing trailing-digit math span")
+    }
+    assert_eq(trailing_math.text(), "a](b)")
+    assert_msg(trailing_math.marks().equals(MarkSet.from_marks([Mark.InlineMath, Mark.Link("u")])),
+        "closing math dollar followed by a digit still owns interior link-like text")
+    let trailing_text = trailing_paragraph.inline().span(1) ?? {
+        return assert_msg(false, "missing trailing link text")
+    }
+    assert_eq(trailing_text.text(), "2")
+    assert_msg(trailing_text.marks().equals(MarkSet.from_marks([Mark.Link("u")])),
+        "trailing digit remains inside the link label")
+    assert_msg(trailing_digit.equals(import_markdown(export_markdown(trailing_digit))),
+        "linked math with a trailing digit round-trips")
+
+    let unclosed = import_markdown("[$1](url) and $x")
+    let unclosed_paragraph = unclosed.root(0) ?? { return assert_msg(false, "missing unclosed currency paragraph") }
+    assert_eq(unclosed_paragraph.inline().span_count(), 2)
+    let currency = unclosed_paragraph.inline().span(0) ?? { return assert_msg(false, "missing currency link") }
+    assert_eq(currency.text(), "$1")
+    assert_msg(currency.marks().equals(MarkSet.from_marks([Mark.Link("url")])),
+        "non-digit lookahead does not consume the currency link")
+    let remainder = unclosed_paragraph.inline().span(1) ?? { return assert_msg(false, "missing currency remainder") }
+    assert_eq(remainder.text(), " and $x")
+    assert_msg(remainder.marks().is_empty(), "unclosed math stays plain text")
+    assert_msg(unclosed.equals(import_markdown(export_markdown(unclosed))), "currency-like link with $x round-trips")
+
+    let tight_lookahead = import_markdown("[$1](url)and$x")
+    let tight_paragraph = tight_lookahead.root(0) ?? { return assert_msg(false, "missing tight lookahead paragraph") }
+    assert_eq(tight_paragraph.inline().span_count(), 2)
+    let tight_currency = tight_paragraph.inline().span(0) ?? { return assert_msg(false, "missing tight currency link") }
+    assert_eq(tight_currency.text(), "$1")
+    assert_msg(tight_currency.marks().equals(MarkSet.from_marks([Mark.Link("url")])),
+        "lookahead across the link boundary does not consume the link")
+    let tight_remainder = tight_paragraph.inline().span(1) ?? {
+        return assert_msg(false, "missing tight currency remainder")
+    }
+    assert_eq(tight_remainder.text(), "and$x")
+    assert_msg(tight_remainder.marks().is_empty(), "tight unclosed math stays plain text")
+    assert_msg(tight_lookahead.equals(import_markdown(export_markdown(tight_lookahead))),
+        "tight currency-like link round-trips")
+
+    let digit_lookahead = import_markdown("[$1](url) and $2")
+    let digit_paragraph = digit_lookahead.root(0) ?? { return assert_msg(false, "missing digit currency paragraph") }
+    assert_eq(digit_paragraph.inline().span_count(), 2)
+    let digit_currency = digit_paragraph.inline().span(0) ?? { return assert_msg(false, "missing digit currency link") }
+    assert_eq(digit_currency.text(), "$1")
+    assert_msg(digit_currency.marks().equals(MarkSet.from_marks([Mark.Link("url")])),
+        "digit lookahead does not consume the currency link")
+    let digit_remainder = digit_paragraph.inline().span(1) ?? {
+        return assert_msg(false, "missing digit currency remainder")
+    }
+    assert_eq(digit_remainder.text(), " and $2")
+    assert_msg(digit_remainder.marks().is_empty(), "unclosed digit amount stays plain text")
+    assert_msg(digit_lookahead.equals(import_markdown(export_markdown(digit_lookahead))),
+        "currency-like link with $2 round-trips")
+
+    let marks = MarkSet.from_marks([Mark.InlineMath])
+    let payload = InlineSpan.create(" x$y\r\nz &amp; </span> \\", marks) ?? {
+        return assert_msg(false, "invalid math fixture")
+    }
+    let combined = InlineSpan.create("\\{x\\}", marks.with_mark(Mark.Code)) ?? {
+        return assert_msg(false, "invalid code and math fixture")
+    }
+    let block = Block.leaf(NodeId.create(1), BlockKind.Paragraph, InlineContent.create([payload, combined]))
+    let edge_cases = Document.create([block]) ?? { return assert_msg(false, "missing edge-case document") }
+    assert_msg(edge_cases.equals(import_markdown(export_markdown(edge_cases))),
+        "delimiter-sensitive payload and overlapping code mark round-trip")
+}
+
+fn fixture_block(id: u64, kind: BlockKind, text: String) -> Block {
+    return Block.leaf(NodeId.create(id), kind, InlineContent.plain(text) ?? InlineContent.empty())
+}
+
+fn list_payloads() {
+    let document = import_markdown("0) zero\n8) next\n\n- [X] **done**\n- [ ] later\n")
+    assert_eq(document.root_count(), 2)
+    let ordered = document.root(0) ?? { return assert_msg(false, "missing ordered list") }
+    assert_eq(ordered.kind(), BlockKind.OrderedList(0))
+    assert_eq(ordered.child_count(), 2)
+    let tasks = document.root(1) ?? { return assert_msg(false, "missing task list") }
+    assert_eq(tasks.child_count(), 2)
+    let done = tasks.child(0) ?? { return assert_msg(false, "missing checked task") }
+    let later = tasks.child(1) ?? { return assert_msg(false, "missing unchecked task") }
+    assert_eq(done.kind(), BlockKind.TaskList(true))
+    assert_eq(later.kind(), BlockKind.TaskList(false))
+    assert_eq(done.inline().text(), "done")
+    let markdown = export_markdown(document)
+    assert_eq(markdown, "0. zero\n1. next\n\n- [x] **done**\n- [ ] later\n")
+    assert_msg(document.equals(import_markdown(markdown)), "normalized list payloads round-trip")
+    let large_start = import_markdown("999999999. first\n1. second\n")
+    assert_eq(export_markdown(large_start), "999999999. first\n1. second\n")
+
+    let ordered_leaf = fixture_block(1, BlockKind.OrderedList(7), "seventh")
+    let checked_leaf = fixture_block(2, BlockKind.TaskList(true), "complete")
+    let unchecked_leaf = fixture_block(3, BlockKind.TaskList(false), "[x] literal")
+    let leaves = Document.create([ordered_leaf, checked_leaf, unchecked_leaf]) ?? {
+        return assert_msg(false, "invalid list fixture")
+    }
+    assert_msg(contains(export_markdown(leaves), "7. seventh\n\n- [x] complete"), "Markdown uses leaf payloads")
+    let html = export_html(document, false)
+    assert_msg(contains(html, "<ol start=\"0\">\n<li>zero</li>\n<li>next</li>"), "HTML preserves the zero start")
+    let leaf_html = export_html(leaves, false)
+    assert_msg(contains(leaf_html, "<input type=\"checkbox\" disabled> [x] literal"), "HTML preserves literal task text")
+    let pdf = export_pdf(document)
+    assert_msg(contains(pdf, "(0. zero) Tj") && contains(pdf, "(1. next) Tj"), "PDF uses the list start")
+    assert_msg(contains(pdf, "([x] done) Tj") && contains(pdf, "([ ] later) Tj"), "PDF uses each task payload")
+}
+
+fn markdown_descendants() {
+    let fence_child = fixture_block(10, BlockKind.Paragraph, "Fence descendant")
+    let code = fixture_block(3, BlockKind.CodeFence("keel"), "leaf").with_children([fence_child])
+    let child = fixture_block(2, BlockKind.Paragraph, "- Child").with_children([code])
+    let heading_child = fixture_block(5, BlockKind.Paragraph, "Heading child")
+    let quoted_child = fixture_block(8, BlockKind.Paragraph, "Quoted descendant")
+    let quoted_heading = fixture_block(7, BlockKind.Heading(4), "Quoted heading").with_children([quoted_child])
+    let quote = fixture_block(6, BlockKind.Quote, "").with_children([quoted_heading])
+    let heading = fixture_block(4, BlockKind.Heading(2), "Section").with_children([heading_child, quote])
+    let parent = fixture_block(1, BlockKind.Paragraph, "Parent").with_children([child, heading])
+    let sibling = fixture_block(9, BlockKind.Paragraph, "Sibling")
+    let document = Document.create([parent, sibling]) ?? { return assert_msg(false, "invalid descendant fixture") }
+
+    let markdown = export_markdown(document)
+    assert_eq(markdown, "Parent\n\n\\- Child\n\n```keel\nleaf\n```\n\nFence descendant\n\n" +
+        "## Section\n\nHeading child\n\n" +
+        "> #### Quoted heading\n>\n> Quoted descendant\n\nSibling\n")
+    assert_eq(export_markdown(import_markdown(markdown)), markdown)
+}
+
+fn main() {
+    markdown_round_trip()
+    list_payloads()
+    markdown_recovery()
+    markdown_quote_indentation()
+    markdown_escaping()
+    markdown_linked_code()
+    markdown_inline_math()
+    markdown_descendants()
+}

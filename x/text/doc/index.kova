@@ -1,0 +1,165 @@
+//! A persistent radix index of blocks by stable ID.
+
+package x.text.doc
+
+import std.collections.{HashMap, Vec}
+import std.mem.{ArenaMgr}
+
+struct IndexedBlock {
+    block: Block,
+    parent: NodeId,
+}
+
+impl IndexedBlock {
+    fn hash(self) -> u64 {
+        return mix_hash(self.block.local_hash(), self.parent.raw)
+    }
+}
+
+// A leaf can sit at any depth. Branches split on successive ID bits, starting
+// with the least significant bit to spread monotonically assigned IDs early.
+// Each branch is written once. Versions share all paths untouched by a write.
+struct BlockIndex {
+    storage: Option[Vec[BlockIndexNode]],
+    digest: u64,
+}
+
+enum BlockIndexNode {
+    Leaf(IndexedBlock),
+    Branch(BlockIndex, BlockIndex),
+}
+
+impl BlockIndex {
+    fn empty() -> BlockIndex { return BlockIndex { storage: None, digest: FNV_OFFSET } }
+
+    fn read(self) -> Option[BlockIndexNode] {
+        let storage = self.storage ?? { return None }
+        return storage.get(0)
+    }
+
+    fn store(node: BlockIndexNode, digest: u64) -> BlockIndex {
+        let storage = Vec[BlockIndexNode].with_capacity(1)
+        storage.push(node)
+        return BlockIndex { storage: Some(storage), digest: digest }
+    }
+
+    fn leaf(entry: IndexedBlock) -> BlockIndex {
+        return BlockIndex.store(BlockIndexNode.Leaf(entry), mix_hash(FNV_OFFSET, entry.hash()))
+    }
+
+    fn branch(left: BlockIndex, right: BlockIndex) -> BlockIndex {
+        // Collapse branches containing at most one entry.
+        if let None = left.storage {
+            if let None = right.storage { return right }
+            if let Some(BlockIndexNode.Leaf(_)) = right.read() { return right }
+        }
+        if let None = right.storage {
+            if let Some(BlockIndexNode.Leaf(_)) = left.read() { return left }
+        }
+        let digest = mix_hash(mix_hash(FNV_OFFSET, left.digest), right.digest)
+        return BlockIndex.store(BlockIndexNode.Branch(left, right), digest)
+    }
+
+    fn get(self, id: NodeId) -> Option[IndexedBlock] {
+        let mut cursor = self
+        let mut bit: u64 = 1
+        while let Some(node) = cursor.read() {
+            match node {
+                BlockIndexNode.Leaf(entry) => {
+                    return if entry.block.id().equals(id) { Some(entry) } else { None }
+                },
+                BlockIndexNode.Branch(left, right) => {
+                    cursor = if (id.raw & bit) == 0 { left } else { right }
+                    bit = bit << 1
+                },
+            }
+        }
+        return None
+    }
+
+    fn put(self, entry: IndexedBlock, bit: u64) -> BlockIndex {
+        let node = self.read() ?? { return BlockIndex.leaf(entry) }
+        let id = entry.block.id()
+        return match node {
+            BlockIndexNode.Leaf(previous) => {
+                let previous_id = previous.block.id()
+                if id.equals(previous_id) { return BlockIndex.leaf(entry) }
+                if (id.raw & bit) == (previous_id.raw & bit) {
+                    let shared = self.put(entry, bit << 1)
+                    return if (id.raw & bit) == 0 {
+                        BlockIndex.branch(shared, BlockIndex.empty())
+                    } else {
+                        BlockIndex.branch(BlockIndex.empty(), shared)
+                    }
+                }
+                let added = BlockIndex.leaf(entry)
+                if (id.raw & bit) == 0 { BlockIndex.branch(added, self) } else { BlockIndex.branch(self, added) }
+            },
+            BlockIndexNode.Branch(left, right) => {
+                if (id.raw & bit) == 0 {
+                    BlockIndex.branch(left.put(entry, bit << 1), right)
+                } else {
+                    BlockIndex.branch(left, right.put(entry, bit << 1))
+                }
+            },
+        }
+    }
+
+    fn remove(self, id: NodeId, bit: u64) -> BlockIndex {
+        let node = self.read() ?? { return self }
+        return match node {
+            BlockIndexNode.Leaf(entry) => {
+                if entry.block.id().equals(id) { BlockIndex.empty() } else { self }
+            },
+            BlockIndexNode.Branch(left, right) => {
+                if (id.raw & bit) == 0 {
+                    BlockIndex.branch(left.remove(id, bit << 1), right)
+                } else {
+                    BlockIndex.branch(left, right.remove(id, bit << 1))
+                }
+            },
+        }
+    }
+
+    fn can_add_subtree(self, root: Block) -> bool {
+        if let Some(_) = self.get(root.id()) { return false }
+        if root.child_count() == 0 { return true }
+        let scratch = ArenaMgr.create(SCRATCH_ARENA_BUDGET)
+        defer scratch.destroy()
+        return with (mem: scratch) {
+            self.validate_subtree(root, HashMap[u64, bool].create())
+        }
+    }
+
+    // Scratch entries are false for removed IDs and true for incoming IDs.
+    fn validate_subtree(self, root: Block, ids: HashMap[u64, bool]) -> bool {
+        let id = root.id()
+        if let Some(already_added) = ids.insert(id.raw, true) {
+            if already_added { return false }
+        } else if let Some(_) = self.get(id) {
+            return false
+        }
+        for child in root.children.blocks {
+            if !self.validate_subtree(child, ids) { return false }
+        }
+        return true
+    }
+
+    // Call only after validating the entire batch of incoming IDs.
+    fn add_subtree(self, root: Block, parent: NodeId) -> BlockIndex {
+        let entry = IndexedBlock { block: root, parent: parent }
+        let mut index = self.put(entry, 1)
+        for child in root.children.blocks {
+            index = index.add_subtree(child, root.id())
+        }
+        return index
+    }
+
+    fn remove_subtree(self, root: Block) -> BlockIndex {
+        let mut index = self.remove(root.id(), 1)
+        for child in root.children.blocks {
+            index = index.remove_subtree(child)
+        }
+        return index
+    }
+}

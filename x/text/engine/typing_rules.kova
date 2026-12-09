@@ -1,0 +1,302 @@
+//! Dispatch value-only rules against one marked block.
+
+package x.text.engine
+
+import model
+import inline_edit
+
+import std.collections.{Vec}
+import std.text.{byte_at, byte_slice, parse_i64}
+import x.text.doc.{Block, BlockKind, InlineContent, Mark, MarkSet, NodeId, Selection, TextPosition, MARK_INLINE_TAG}
+import x.text.rules.{
+    RuleAction, RuleKind, TextEdit, TextRange, auto_pair_backspace, auto_pair_input,
+    cjk_latin_spacing, grapheme_boundaries, inline_tags, markdown_input, markdown_task_input,
+}
+
+struct TypingDraft {
+    block: Block,
+    caret: i64,
+    ghosts: Ghosts,
+}
+
+fn apply_typing_rules(frame: EditFrame, id: NodeId, range: TextRange, typed: String, policy: RulePolicy)
+    -> Result[StepOutcome, EngineErr] {
+    let block = try get_block(frame.document, id)
+    let (left, _, right) = try split_range(block, range)
+    let mut draft = TypingDraft { block: block, caret: range.start, ghosts: frame.ghosts }
+
+    if let Some(pairs) = policy.pairs {
+        if range.start == range.end {
+            if let Some(action) = auto_pair_input(block.inline().text(), range.start, typed, pairs) {
+                draft = try rewrite_pair(draft, action)
+                draft = try finish_typing(draft, policy)
+                return commit_typing(frame, block, draft)
+            }
+        }
+    }
+
+    let marks = marks_at_byte(block.inline(), range.start - 1)
+    let content = try inline_with_marks(typed, marks, id)
+    draft.block = block.with_inline(left.concat(content).concat(right))
+    draft.caret += content.byte_len()
+    draft.ghosts = draft.ghosts.replacing(id, range, content.byte_len())
+    if typed != "" || range.start != range.end { draft = try finish_typing(draft, policy) }
+    return commit_typing(frame, block, draft)
+}
+
+fn apply_backspace_rules(frame: EditFrame, id: NodeId, caret: i64, policy: RulePolicy)
+    -> Result[StepOutcome, EngineErr] {
+    let block = try get_block(frame.document, id)
+    let text = block.inline().text()
+    let draft = TypingDraft { block: block, caret: caret, ghosts: frame.ghosts }
+    let boundary = TextRange { start: caret, end: caret }
+    if block.inline().byte_to_utf16(caret) == None { return Err(EngineErr.InvalidRange(id, boundary)) }
+    let boundaries = grapheme_boundaries(text)
+    defer boundaries.destroy()
+    if !boundary_includes(boundaries, caret) { return Err(EngineErr.InvalidRange(id, boundary)) }
+    if let Some(pairs) = policy.pairs {
+        if let Some(action) = auto_pair_backspace(text, caret, pairs) {
+            let rewritten = try rewrite_pair(draft, action)
+            let tagged = try refresh_tags(rewritten, policy)
+            return commit_typing(frame, block, tagged)
+        }
+    }
+    if caret == 0 { return commit_typing(frame, block, draft) }
+    let mut previous = 0
+    for offset in boundaries {
+        if offset >= caret { break }
+        previous = offset
+    }
+    let edit = TextEdit {
+        range: TextRange { start: previous, end: caret },
+        original: byte_slice(text, previous, caret), replacement: "",
+    }
+    let rewritten = try rewrite_text(draft, edit, InlineContent.empty(), previous)
+    let tagged = try refresh_tags(rewritten, policy)
+    return commit_typing(frame, block, tagged)
+}
+
+fn commit_typing(frame: EditFrame, before: Block, draft: TypingDraft) -> Result[StepOutcome, EngineErr] {
+    let position = TextPosition.create(before.id(), draft.caret)
+    let result = try replace_block(frame, before, draft.block, Some(Selection.Text(position, position)))
+    return Ok(result.with_ghosts(draft.ghosts))
+}
+
+fn rewrite_pair(draft: TypingDraft, action: RuleAction) -> Result[TypingDraft, EngineErr] {
+    defer action.ghosts.destroy()
+    let marks = marks_at_byte(draft.block.inline(), action.edit.range.start - 1)
+    let content = try inline_with_marks(action.edit.replacement, marks, draft.block.id())
+    return rewrite_text(draft, action.edit, content, action.caret)
+}
+
+fn rewrite_text(draft: TypingDraft, edit: TextEdit, content: InlineContent, caret: i64)
+    -> Result[TypingDraft, EngineErr] {
+    let (left, original, right) = try split_range(draft.block, edit.range)
+    if original.text() != edit.original { return Err(EngineErr.StaleTextEdit(draft.block.id(), edit.range)) }
+    return Ok(TypingDraft {
+        block: draft.block.with_inline(left.concat(content).concat(right)),
+        caret: caret, ghosts: draft.ghosts.replacing(draft.block.id(), edit.range, content.byte_len()),
+    })
+}
+
+fn literal_block(kind: BlockKind) -> bool {
+    return match kind {
+        BlockKind.CodeFence(_) => true,
+        BlockKind.MathBlock => true,
+        _ => false,
+    }
+}
+
+fn finish_typing(draft: TypingDraft, policy: RulePolicy) -> Result[TypingDraft, EngineErr] {
+    if literal_block(draft.block.kind()) { return Ok(draft) }
+    let mut next = draft
+    if policy.markdown { next = try dispatch_markdown(next) }
+    if literal_block(next.block.kind()) { return Ok(next) }
+    next = try refresh_tags(next, policy)
+    return if policy.spacing { apply_spacing(next) } else { Ok(next) }
+}
+
+fn dispatch_markdown(draft: TypingDraft) -> Result[TypingDraft, EngineErr] {
+    let text = draft.block.inline().text()
+    let kind = draft.block.kind()
+    let mut action = markdown_input(text, draft.caret)
+    if kind == BlockKind.BulletList {
+        if let Some(task) = markdown_task_input(text, draft.caret) {
+            if let Some(unused) = action { unused.ghosts.destroy() }
+            action = Some(task)
+        }
+    }
+    let action = action ?? { return Ok(draft) }
+    defer action.ghosts.destroy()
+
+    if let Some(mark) = markdown_mark(action.kind) {
+        return rewrite_markdown_mark(draft, action, mark)
+    }
+    let target = markdown_kind(action.kind) ?? { return Ok(draft) }
+    if kind != BlockKind.Paragraph && !(kind == BlockKind.BulletList && is_task_kind(target)) {
+        return Ok(draft)
+    }
+    let prefix = byte_slice(text, 0, action.edit.range.start)
+    // Block shorthands apply at the beginning of the AST block.
+    if prefix != "" && prefix != " " && prefix != "  " && prefix != "   " { return Ok(draft) }
+    let next = try rewrite_text(draft, action.edit, InlineContent.empty(), action.caret)
+    let block = next.block.with_kind(target) ?? { return Err(EngineErr.InvalidStructure(next.block.id())) }
+    return Ok(TypingDraft {
+        block: block, caret: next.caret, ghosts: next.ghosts.append(block.id(), action.ghosts),
+    })
+}
+
+fn markdown_kind(kind: RuleKind) -> Option[BlockKind] {
+    return match kind {
+        RuleKind.Heading(level) => Some(BlockKind.Heading(level)),
+        RuleKind.BulletList => Some(BlockKind.BulletList),
+        RuleKind.OrderedList(start) => Some(BlockKind.OrderedList(ordered_start(start))),
+        RuleKind.TaskList(checked) => Some(BlockKind.TaskList(checked)),
+        RuleKind.Blockquote => Some(BlockKind.Quote),
+        RuleKind.ThematicBreak => Some(BlockKind.ThematicBreak),
+        RuleKind.FencedCode(language) => Some(BlockKind.CodeFence(language)),
+        RuleKind.DisplayMath => Some(BlockKind.MathBlock),
+        _ => None,
+    }
+}
+
+fn ordered_start(raw: String) -> i64 {
+    return parse_i64(raw) ?? { return 1 }
+}
+
+fn is_task_kind(kind: BlockKind) -> bool {
+    return match kind {
+        BlockKind.TaskList(_) => true,
+        _ => false,
+    }
+}
+
+fn markdown_mark(kind: RuleKind) -> Option[Mark] {
+    return match kind {
+        RuleKind.Bold => Some(Mark.Bold),
+        RuleKind.Italic => Some(Mark.Italic),
+        RuleKind.InlineCode => Some(Mark.Code),
+        RuleKind.Strikethrough => Some(Mark.Strike),
+        RuleKind.InlineMath => Some(Mark.InlineMath),
+        RuleKind.Link(url) => Some(Mark.Link(url)),
+        _ => None,
+    }
+}
+
+fn rewrite_markdown_mark(draft: TypingDraft, action: RuleAction, mark: Mark) -> Result[TypingDraft, EngineErr] {
+    let id = draft.block.id()
+    let opening = action.ghosts.first() ?? { return Err(EngineErr.StaleTextEdit(id, action.edit.range)) }
+    let start = action.edit.range.start + opening.marker.len
+    let body_range = TextRange { start: start, end: start + action.edit.replacement.len }
+    let (_, body, _) = try split_range(draft.block, body_range)
+    if opaque_range(body) { return Ok(draft) }
+    let marked = try add_mark(body, id, mark)
+    let rewritten = try rewrite_text(draft, action.edit, marked, action.caret)
+    return Ok(TypingDraft {
+        block: rewritten.block, caret: rewritten.caret, ghosts: rewritten.ghosts.append(id, action.ghosts),
+    })
+}
+
+fn opaque_marks(marks: MarkSet) -> bool {
+    return marks.contains(Mark.Code) || marks.contains(Mark.InlineMath)
+}
+
+fn opaque_range(content: InlineContent) -> bool {
+    let mut index = 0
+    while let Some(span) = content.span(index) {
+        if opaque_marks(span.marks()) { return true }
+        index += 1
+    }
+    return false
+}
+
+fn without_tags(marks: MarkSet) -> MarkSet {
+    if (marks.bits() & MARK_INLINE_TAG) == 0 { return marks }
+    let tags = marks.tags()
+    defer tags.destroy()
+    let mut next = marks
+    for tag in tags { next = next.without_mark(Mark.InlineTag(tag)) }
+    return next
+}
+
+fn strip_tag_marks(content: InlineContent, id: NodeId) -> Result[InlineContent, EngineErr] {
+    let mut index = 0
+    while let Some(span) = content.span(index) {
+        if (span.marks().bits() & MARK_INLINE_TAG) != 0 {
+            return mark_runs(content, 0, content.span_count(), id, without_tags)
+        }
+        index += 1
+    }
+    return Ok(content)
+}
+
+fn refresh_tags(draft: TypingDraft, policy: RulePolicy) -> Result[TypingDraft, EngineErr] {
+    if !policy.inline_tags || literal_block(draft.block.kind()) { return Ok(draft) }
+    let content = draft.block.inline()
+    let id = draft.block.id()
+    let tags = inline_tags(content.text())
+    defer tags.destroy()
+    let untagged = try strip_tag_marks(content, id)
+    let mut block = draft.block.with_inline(untagged)
+    for tag in tags {
+        let (left, body, right) = try split_range(block, tag.range)
+        if opaque_range(body) { continue }
+        let marked = try add_mark(body, id, Mark.InlineTag(tag.name))
+        block = block.with_inline(left.concat(marked).concat(right))
+    }
+    return Ok(TypingDraft { block: block, caret: draft.caret, ghosts: draft.ghosts })
+}
+
+fn spacing_excluded(marks: MarkSet) -> bool {
+    return opaque_marks(marks) || (marks.bits() & MARK_INLINE_TAG) != 0
+}
+
+fn boundary_includes(boundaries: Vec[i64], offset: i64) -> bool {
+    for boundary in boundaries {
+        if boundary == offset { return true }
+    }
+    return false
+}
+
+// An unmatched backtick can still become an inline-code opener. Hold script
+// spacing inside that candidate until the delimiter resolves or the candidate
+// is abandoned.
+fn pending_code_span(text: String, offset: i64) -> bool {
+    let mut start = offset
+    while start > 0 {
+        let byte = byte_at(text, start - 1)
+        if byte == 10 || byte == 13 { break }
+        start -= 1
+    }
+    let mut count = 0
+    let mut index = start
+    while index < offset {
+        if byte_at(text, index) == 96 && !backslash_escaped(text, index) { count += 1 }
+        index += 1
+    }
+    return count % 2 == 1
+}
+
+fn backslash_escaped(text: String, at: i64) -> bool {
+    let mut offset = at
+    while offset > 0 && byte_at(text, offset - 1) == 92 { offset -= 1 }
+    return (at - offset) % 2 == 1
+}
+
+fn apply_spacing(draft: TypingDraft) -> Result[TypingDraft, EngineErr] {
+    let text = draft.block.inline().text()
+    let edits = cjk_latin_spacing(text)
+    defer edits.destroy()
+    let mut next = draft
+    for edit in edits {
+        let offset = edit.range.start
+        if pending_code_span(text, offset) { continue }
+        let inline = next.block.inline()
+        let marks = marks_at_byte(inline, offset - 1)
+        if spacing_excluded(marks) || spacing_excluded(marks_at_byte(inline, offset)) { continue }
+        let inserted = try inline_with_marks(edit.replacement, marks, next.block.id())
+        let caret = if offset < next.caret { next.caret + inserted.byte_len() } else { next.caret }
+        next = try rewrite_text(next, edit, inserted, caret)
+    }
+    return Ok(next)
+}

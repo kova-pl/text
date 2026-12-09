@@ -1,0 +1,707 @@
+//! Parser and baseline geometry conformance through the public math API.
+
+package tests.math
+
+import std.math.{abs_f64}
+import std.mem.{ArenaMgr}
+import std.testing.{TestDomain}
+import std.text.{byte_len, byte_slice, is_valid_utf8}
+import x.text.math.{
+    MathDiagnosticKind, MathDialect, MathDrawOp, MathGlyphMetrics, MathGlyphRun,
+    MathLayout, MathMetrics, MathMode, MathNode, MathNodeKind, MathParse,
+    MathPath, MathPathCommand, MathPathKind, MathPoint, MathRule,
+    layout_math, layout_math_with_font, layout_math_with_metrics, parse_math, parse_math_as,
+}
+
+const TEST_ARENA_BUDGET: i64 = 9223372036854775807
+
+@test("TeX parses fences, control words, scripts and indexed radicals")
+fn __test_tests_math_math_test_0_19() -> void { check_tex() }
+@test("Typst parses scripts, slash fractions, shorthands and UTF-8 spans")
+fn __test_tests_math_math_test_0_20() -> void { check_typst() }
+@test("TeX and Typst matrix and cases forms produce rows and cells")
+fn __test_tests_math_math_test_0_21() -> void { check_matrix_parse() }
+@test("Recovery reports precise spans and preserves surrounding expressions")
+fn __test_tests_math_math_test_0_22() -> void { check_recovery() }
+@test("Incomplete prefixes and deep expressions can be parsed and laid out")
+fn __test_tests_math_math_test_0_23() -> void { check_partial_input() }
+@test("Fractions balance around the math axis with style-specific sizes and gaps")
+fn __test_tests_math_math_test_0_24() -> void { check_fractions() }
+@test("Side scripts share the base advance and enforce ink clearance")
+fn __test_tests_math_math_test_0_25() -> void { check_scripts() }
+@test("Display sums stack limits and integrals keep side scripts")
+fn __test_tests_math_math_test_0_26() -> void { check_operator_limits() }
+@test("Radical degree, surd, rule and body use the expected anchors")
+fn __test_tests_math_math_test_0_27() -> void { check_radicals() }
+@test("Matrix cells share row baselines and align in measured columns")
+fn __test_tests_math_math_test_0_28() -> void { check_matrices() }
+@test("Tall delimiters assemble curved pieces and extenders around the axis")
+fn __test_tests_math_math_test_0_29() -> void { check_delimiters() }
+@test("Font metrics control rule placement, run width and script correction")
+fn __test_tests_math_math_test_0_30() -> void { check_font_metrics() }
+@test("Scoped parse and layout reclaim arena storage across cycles")
+fn __test_tests_math_math_test_0_31() -> void { check_allocation_scope() }
+@test("Malformed UTF-8 is diagnosed and never reaches glyph measurement")
+fn __test_tests_math_math_test_0_32() -> void { check_malformed_utf8() }
+@test("Malformed UTF-8 in TeX environment names reports invalid tokens")
+fn __test_tests_math_math_test_0_33() -> void { check_malformed_environment_names() }
+@test("Unclosed inner TeX matrix leaves the parent closing token")
+fn __test_tests_math_math_test_0_34() -> void { check_nested_unclosed_matrix() }
+@test("Finite em overflow returns the empty layout")
+fn __test_tests_math_math_test_0_35() -> void { check_nonfinite_layout() }
+@test("Overflow in the combined box height returns the empty layout")
+fn __test_tests_math_math_test_0_36() -> void { check_box_height_overflow() }
+
+fn main() {
+    check_tex()
+    check_typst()
+    check_matrix_parse()
+    check_recovery()
+    check_partial_input()
+    check_fractions()
+    check_scripts()
+    check_operator_limits()
+    check_radicals()
+    check_matrices()
+    check_delimiters()
+    check_font_metrics()
+    check_allocation_scope()
+    check_malformed_utf8()
+    check_malformed_environment_names()
+    check_nested_unclosed_matrix()
+    check_nonfinite_layout()
+    check_box_height_overflow()
+}
+
+fn child(parent: MathNode, index: i64, kind: MathNodeKind) -> MathNode {
+    let node = parent.child(index) ?? { assert_msg(false, "expected child"); return parent }
+    assert_msg(node.kind() == kind, "unexpected child kind")
+    return node
+}
+
+fn has_diagnostic(parsed: MathParse, kind: MathDiagnosticKind, start: i64, end: i64) -> bool {
+    let mut i = 0
+    while i < parsed.diagnostic_count() {
+        let diagnostic = parsed.diagnostic(i) ?? { return false }
+        if diagnostic.kind == kind && diagnostic.span.start == start && diagnostic.span.end == end {
+            return true
+        }
+        i += 1
+    }
+    return false
+}
+
+fn check_tex() {
+    let arena = ArenaMgr.create(TEST_ARENA_BUDGET)
+    defer arena.destroy()
+    let input = "$$\\left[\\frac{\\alpha_{i}^{2}}{\\sqrt[3]{x}}\\right] + \\sum_{j=1}^n \\int_0^1$$"
+    let result = parse_math(input, arena)
+    assert_eq(result.diagnostic_count(), 0)
+    assert_msg(result.mode == MathMode.Display, "double dollars specify display style")
+    assert_msg(result.root.kind() == MathNodeKind.Sequence, "top-level sequence")
+    assert_eq(result.root.span().start, 2)
+    assert_eq(result.root.span().end, byte_len(input) - 2)
+
+    let group = child(result.root, 0, MathNodeKind.Delimited)
+    assert_eq(group.left_delimiter(), "[")
+    assert_eq(group.right_delimiter(), "]")
+    let frac = child(group, 0, MathNodeKind.Fraction)
+    let scripts = child(child(frac, 0, MathNodeKind.Group), 0, MathNodeKind.Scripts)
+    assert_eq(child(scripts, 0, MathNodeKind.Glyph).text(), "α")
+    assert_eq(child(child(scripts, 1, MathNodeKind.Group), 0, MathNodeKind.Glyph).text(), "i")
+    assert_eq(child(child(scripts, 2, MathNodeKind.Group), 0, MathNodeKind.Glyph).text(), "2")
+    let radical = child(child(frac, 1, MathNodeKind.Group), 0, MathNodeKind.Radical)
+    assert_eq(child(child(radical, 0, MathNodeKind.Group), 0, MathNodeKind.Glyph).text(), "x")
+    assert_eq(child(child(radical, 1, MathNodeKind.Group), 0, MathNodeKind.Glyph).text(), "3")
+    assert_eq(child(result.root, 1, MathNodeKind.Operator).text(), "+")
+    assert_eq(child(child(result.root, 2, MathNodeKind.Scripts), 0, MathNodeKind.LargeOperator).text(), "∑")
+    assert_eq(child(child(result.root, 3, MathNodeKind.Scripts), 0, MathNodeKind.LargeOperator).text(), "∫")
+
+    let unfenced = parse_math_as("\\frac12", MathDialect.TeX, arena)
+    assert_msg(unfenced.mode == MathMode.Inline, "unfenced math uses inline style")
+    assert_eq(unfenced.diagnostic_count(), 0)
+    assert_eq(child(unfenced.root, 0, MathNodeKind.Glyph).text(), "1")
+    assert_eq(child(unfenced.root, 1, MathNodeKind.Glyph).text(), "2")
+    let escaped = parse_math("$\\left. x \\right\\}$", arena)
+    assert_eq(escaped.diagnostic_count(), 0)
+    assert_eq(escaped.root.left_delimiter(), ".")
+    assert_eq(escaped.root.right_delimiter(), "}")
+}
+
+fn check_typst() {
+    let arena = ArenaMgr.create(TEST_ARENA_BUDGET)
+    defer arena.destroy()
+    let parsed = parse_math("$sum_(i=1)^n (a+b)/sqrt(x) -> alpha <= beta$", arena)
+    assert_eq(parsed.diagnostic_count(), 0)
+    assert_msg(parsed.mode == MathMode.Inline, "single dollars specify inline style")
+    assert_eq(parsed.root.child_count(), 6)
+    let scripts = child(parsed.root, 0, MathNodeKind.Scripts)
+    assert_eq(child(scripts, 0, MathNodeKind.LargeOperator).text(), "∑")
+    let sub = child(child(scripts, 1, MathNodeKind.Group), 0, MathNodeKind.Sequence)
+    assert_eq(child(sub, 1, MathNodeKind.Operator).text(), "=")
+    assert_eq(child(scripts, 2, MathNodeKind.Glyph).text(), "n")
+    let frac = child(parsed.root, 1, MathNodeKind.Fraction)
+    let numerator = child(child(frac, 0, MathNodeKind.Group), 0, MathNodeKind.Sequence)
+    assert_eq(child(numerator, 1, MathNodeKind.Operator).text(), "+")
+    let radical = child(frac, 1, MathNodeKind.Radical)
+    assert_eq(child(child(radical, 0, MathNodeKind.Group), 0, MathNodeKind.Glyph).text(), "x")
+    let _ = child(radical, 1, MathNodeKind.Empty)
+    assert_eq(child(parsed.root, 2, MathNodeKind.Operator).text(), "→")
+    assert_eq(child(parsed.root, 3, MathNodeKind.Glyph).text(), "α")
+    assert_eq(child(parsed.root, 4, MathNodeKind.Operator).text(), "≤")
+    assert_eq(child(parsed.root, 5, MathNodeKind.Glyph).text(), "β")
+
+    let unicode = parse_math("$α <= β$", arena)
+    let alpha = child(unicode.root, 0, MathNodeKind.Glyph)
+    let relation = child(unicode.root, 1, MathNodeKind.Operator)
+    let beta = child(unicode.root, 2, MathNodeKind.Glyph)
+    assert_eq(alpha.span().start, 1)
+    assert_eq(alpha.span().end, 3)
+    assert_eq(relation.span().start, 4)
+    assert_eq(relation.span().end, 6)
+    assert_eq(beta.span().start, 7)
+    assert_eq(beta.span().end, 9)
+    let arrows = parse_math("a <-> b <=> c", arena)
+    assert_eq(child(arrows.root, 1, MathNodeKind.Operator).text(), "↔")
+    assert_eq(child(arrows.root, 3, MathNodeKind.Operator).text(), "⇔")
+    let chain = parse_math("a/b/c", arena)
+    assert_msg(chain.root.kind() == MathNodeKind.Fraction, "slash fraction")
+    assert_eq(child(child(chain.root, 0, MathNodeKind.Fraction), 0, MathNodeKind.Glyph).text(), "a")
+    assert_eq(child(chain.root, 1, MathNodeKind.Glyph).text(), "c")
+}
+
+fn check_matrix_parse() {
+    let arena = ArenaMgr.create(TEST_ARENA_BUDGET)
+    defer arena.destroy()
+    let tex = parse_math("$$\\begin{matrix}a & \\frac{b}{c}\\\\d & e\\end{matrix}$$", arena)
+    assert_eq(tex.diagnostic_count(), 0)
+    assert_msg(tex.root.kind() == MathNodeKind.Matrix, "bare matrix")
+    assert_eq(tex.root.child_count(), 2)
+    let first = child(tex.root, 0, MathNodeKind.MatrixRow)
+    let second = child(tex.root, 1, MathNodeKind.MatrixRow)
+    assert_eq(first.child_count(), 2)
+    assert_eq(second.child_count(), 2)
+    let _ = child(first, 1, MathNodeKind.Fraction)
+    assert_eq(child(second, 0, MathNodeKind.Glyph).text(), "d")
+
+    let typst = parse_math("mat(a, b; c, )", arena)
+    assert_eq(typst.diagnostic_count(), 0)
+    assert_eq(typst.root.child_count(), 2)
+    let empty = child(child(typst.root, 1, MathNodeKind.MatrixRow), 1, MathNodeKind.Empty)
+    assert_eq(empty.span().start, empty.span().end)
+
+    for source in ["\\begin{cases}a&b\\\\c&d\\end{cases}", "cases(a, b; c, d)"] {
+        let cases = parse_math(source, arena)
+        assert_eq(cases.diagnostic_count(), 0)
+        assert_eq(cases.root.left_delimiter(), "{")
+        assert_eq(cases.root.right_delimiter(), "")
+        let rows = child(cases.root, 0, MathNodeKind.Cases)
+        assert_eq(rows.child_count(), 2)
+        assert_eq(child(child(rows, 1, MathNodeKind.MatrixRow), 1, MathNodeKind.Glyph).text(), "d")
+    }
+}
+
+fn check_recovery() {
+    let arena = ArenaMgr.create(TEST_ARENA_BUDGET)
+    defer arena.destroy()
+    let source = "$\\frac{α}{x_"
+    let parsed = parse_math(source, arena)
+    let end = byte_len(source)
+    assert_msg(parsed.root.kind() == MathNodeKind.Fraction, "partial fraction is retained")
+    let num = child(child(parsed.root, 0, MathNodeKind.Group), 0, MathNodeKind.Glyph)
+    assert_eq(num.text(), "α")
+    assert_eq(num.span().start, 7)
+    assert_eq(num.span().end, 9)
+    let scripts = child(child(parsed.root, 1, MathNodeKind.Group), 0, MathNodeKind.Scripts)
+    assert_eq(child(scripts, 0, MathNodeKind.Glyph).text(), "x")
+    assert_eq(child(scripts, 1, MathNodeKind.Hole).span().start, end)
+    assert_eq(parsed.diagnostic_count(), 3)
+    assert_msg(has_diagnostic(parsed, MathDiagnosticKind.MissingArgument, end, end), "script insertion")
+    assert_msg(has_diagnostic(parsed, MathDiagnosticKind.MissingToken, end, end), "group and fence insertions")
+
+    let around = parse_math("\\left(\\frac{a}{b\\right) + c", arena)
+    assert_eq(around.diagnostic_count(), 1)
+    let delimited = child(around.root, 0, MathNodeKind.Delimited)
+    assert_eq(delimited.right_delimiter(), ")")
+    assert_eq(child(around.root, 2, MathNodeKind.Glyph).text(), "c")
+
+    let unknown = parse_math("$\\oops + x$", arena)
+    assert_msg(has_diagnostic(unknown, MathDiagnosticKind.UnknownCommand, 1, 6), "control word span")
+    assert_eq(child(unknown.root, 2, MathNodeKind.Glyph).text(), "x")
+    let mismatch = parse_math("\\begin{matrix}a\\end{cases}+b", arena)
+    assert_msg(has_diagnostic(mismatch, MathDiagnosticKind.MismatchedEnvironment, 15, 26), "end span")
+    assert_eq(child(mismatch.root, 2, MathNodeKind.Glyph).text(), "b")
+    let duplicate = parse_math("x^2^3", arena)
+    assert_msg(has_diagnostic(duplicate, MathDiagnosticKind.DuplicateScript, 3, 4), "duplicate marker span")
+    assert_eq(child(duplicate.root, 2, MathNodeKind.Glyph).text(), "2")
+    let incomplete = parse_math("$sqrt(x", arena)
+    assert_eq(incomplete.diagnostic_count(), 2)
+    assert_eq(child(child(incomplete.root, 0, MathNodeKind.Group), 0, MathNodeKind.Glyph).text(), "x")
+}
+
+fn check_partial_input() {
+    let arena = ArenaMgr.create(TEST_ARENA_BUDGET)
+    defer arena.destroy()
+    for source in ["$$\\left(\\frac{x_i^2}{\\sqrt[3]{y}}\\right)$$", "$sum_(i=1)^n mat(a, b; c, d)/sqrt(t)$"] {
+        let mut end = 0
+        while end <= byte_len(source) {
+            let parsed = parse_math(byte_slice(source, 0, end), arena)
+            assert_node_spans(parsed.root, end)
+            let mut i = 0
+            while i < parsed.diagnostic_count() {
+                let entry = parsed.diagnostic(i) ?? { assert_msg(false, "diagnostic"); return }
+                assert_msg(entry.span.start >= 0 && entry.span.start <= entry.span.end &&
+                    entry.span.end <= end, "diagnostic must stay within the input")
+                i += 1
+            }
+            assert_box_bounds(layout_math(parsed, 12.0, arena))
+            end += 1
+        }
+    }
+
+    let mut nested = "x"
+    let mut slash_chain = "x"
+    let mut i = 0
+    while i < 180 {
+        nested = "{" + nested + "}"
+        slash_chain = slash_chain + "/x"
+        i += 1
+    }
+    for source in [nested, slash_chain] {
+        let parsed = parse_math(source, arena)
+        assert_msg(parsed.diagnostic_count() > 0, "depth limit reports diagnostic")
+        assert_node_spans(parsed.root, byte_len(source))
+        assert_box_bounds(layout_math(parsed, 12.0, arena))
+    }
+}
+
+fn assert_node_spans(node: MathNode, size: i64) {
+    let span = node.span()
+    assert_msg(span.start >= 0 && span.start <= span.end && span.end <= size, "node source span")
+    let mut i = 0
+    while i < node.child_count() {
+        let child_node = node.child(i) ?? { assert_msg(false, "child"); return }
+        let inner = child_node.span()
+        assert_msg(inner.start >= span.start && inner.end <= span.end, "child span containment")
+        assert_node_spans(child_node, size)
+        i += 1
+    }
+}
+
+fn near(actual: f64, expected: f64, label: String) {
+    assert_msg(abs_f64(actual - expected) < 0.000001, label)
+}
+
+fn glyph(layout: MathLayout, text: String) -> MathGlyphRun {
+    let mut i = 0
+    while i < layout.op_count() {
+        if let Some(MathDrawOp.GlyphRun(run)) = layout.op(i) {
+            if run.text == text { return run }
+        }
+        i += 1
+    }
+    assert_msg(false, "expected glyph run " + text)
+    return MathGlyphRun { text: "", x: 0.0, y: 0.0, size: 0.0, advance: 0.0, ascent: 0.0, descent: 0.0 }
+}
+
+fn rule_at(layout: MathLayout, index: i64) -> MathRule {
+    if let Some(MathDrawOp.Rule(rule)) = layout.op(index) { return rule }
+    assert_msg(false, "expected rule")
+    return MathRule { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+}
+
+fn check_fractions() {
+    let arena = ArenaMgr.create(TEST_ARENA_BUDGET)
+    defer arena.destroy()
+    let inline = layout_math(parse_math("$\\frac{a}{b}$", arena), 10.0, arena)
+    let display = layout_math(parse_math("$$\\frac{a}{b}$$", arena), 10.0, arena)
+    near(inline.box.w, 6.8, "inline width")
+    near(inline.box.ascent, 10.96, "inline ascent")
+    near(inline.box.descent, 5.96, "inline descent")
+    near(display.box.w, 7.9, "display width")
+    near(display.box.ascent, 14.0, "display ascent")
+    near(display.box.descent, 8.8, "display descent")
+
+    for box in [inline, display] {
+        let a = glyph(box, "a")
+        let b = glyph(box, "b")
+        let rule = rule_at(box, 2)
+        assert_eq(box.op_count(), 3)
+        near(rule.x, 0.0, "fraction rule starts at left edge")
+        near(rule.w, box.box.w, "fraction rule spans box")
+        near(rule.h, 0.6, "fraction rule thickness")
+        near(box.box.baseline - (rule.y + rule.h / 2.0), 2.5, "fraction rule center on axis")
+        near(a.x + a.advance / 2.0, box.box.w / 2.0, "center numerator")
+        near(b.x + b.advance / 2.0, box.box.w / 2.0, "center denominator")
+        assert_msg(a.y + a.descent < rule.y && rule.y + rule.h < b.y - b.ascent, "fraction gaps")
+        assert_box_bounds(box)
+    }
+    near(glyph(inline, "a").size, 8.0, "inline fraction script size")
+    near(glyph(display, "a").size, 10.0, "display fraction text size")
+    near(glyph(inline, "a").y, 5.76, "numerator baseline")
+    near(glyph(inline, "b").y, 15.32, "denominator baseline")
+}
+
+fn check_scripts() {
+    let arena = ArenaMgr.create(TEST_ARENA_BUDGET)
+    defer arena.destroy()
+    let layout = layout_math(parse_math("$x_i^2 y$", arena), 10.0, arena)
+    let base = glyph(layout, "x")
+    let sub = glyph(layout, "i")
+    let sup = glyph(layout, "2")
+    let neighbor = glyph(layout, "y")
+    near(base.y, layout.box.baseline, "base baseline")
+    near(neighbor.y, base.y, "neighbor baseline")
+    near(sub.x, base.advance, "subscript begins at base advance")
+    near(sup.x, base.advance, "superscript begins at base advance")
+    near(sub.y - base.y, 4.36, "subscript vertical placement")
+    near(base.y - sup.y, 5.4, "superscript vertical placement")
+    near(sub.y - sub.ascent - (sup.y + sup.descent), 2.4, "minimum gap between scripts")
+    near(neighbor.x, 10.4, "extra space after pair of scripts")
+    near(sub.size, 8.0, "script size")
+    near(sup.size, 8.0, "script size")
+    assert_box_bounds(layout)
+
+    let nested = layout_math(parse_math("x^{y^{z^q}}", arena), 10.0, arena)
+    near(glyph(nested, "x").size, 10.0, "text size")
+    near(glyph(nested, "y").size, 8.0, "script size")
+    near(glyph(nested, "z").size, 6.0, "scriptscript size")
+    near(glyph(nested, "q").size, 6.0, "script scaling bottoms out at scriptscript")
+    let fraction = layout_math(parse_math("$\\frac{x^2}{y^3}$", arena), 10.0, arena)
+    near(glyph(fraction, "x").y - glyph(fraction, "2").y, 3.36, "uncramped numerator script")
+    near(glyph(fraction, "y").y - glyph(fraction, "3").y, 2.72, "cramped denominator script")
+}
+
+fn check_operator_limits() {
+    let arena = ArenaMgr.create(TEST_ARENA_BUDGET)
+    defer arena.destroy()
+    let inline = layout_math(parse_math("$sum_(i=1)^n$", arena), 10.0, arena)
+    let display = layout_math(parse_math("$$sum_(i=1)^n$$", arena), 10.0, arena)
+    let small = glyph(inline, "∑")
+    let large = glyph(display, "∑")
+    near(glyph(inline, "n").x, small.advance, "inline limit at the side")
+    near(glyph(inline, "n").size, 8.0, "inline limit script size")
+    near(glyph(display, "n").size, 8.0, "display limit script size")
+    near(large.ascent + large.descent, 13.0, "minimum display operator ink height")
+    let n = glyph(display, "n")
+    let i = glyph(display, "i")
+    near(n.x + n.advance / 2.0, large.x + large.advance / 2.0, "display limit centered above operator")
+    assert_msg(n.y + n.descent < large.y - large.ascent, "upper limit clears ink")
+    assert_msg(i.y - i.ascent > large.y + large.descent, "lower limit clears ink")
+    let integral = layout_math(parse_math("$$\\int_0^1$$", arena), 10.0, arena)
+    near(glyph(integral, "1").x, glyph(integral, "∫").advance, "display integral keeps side scripts")
+    assert_box_bounds(display)
+    assert_box_bounds(integral)
+}
+
+fn check_radicals() {
+    let arena = ArenaMgr.create(TEST_ARENA_BUDGET)
+    defer arena.destroy()
+    let layout = layout_math(parse_math("$$\\sqrt[3]{x} + z$$", arena), 10.0, arena)
+    let body = glyph(layout, "x")
+    let degree = glyph(layout, "3")
+    let bar = rule_at(layout, 3)
+    let surd = layout.op(2) ?? { assert_msg(false, "radical outline"); return }
+    assert_box_bounds(layout)
+    near(body.x, 8.3, "radicand is to the right of the kerned surd")
+    near(body.y, layout.box.baseline, "radicand baseline")
+    near(glyph(layout, "z").y, body.y, "radical body aligns with outside text")
+    near(degree.x, 1.0, "degree kern before")
+    near(degree.size, 6.0, "radical degree scriptscript size")
+    near(body.y - degree.y, 6.16, "raise radical degree proportional to surd height")
+    near(bar.h, 0.6, "radical rule thickness")
+    near(body.y - body.ascent - (bar.y + bar.h), 1.8, "radical clearance above body")
+    near(bar.x + bar.w, body.x + body.advance, "radical rule covers body")
+    if let MathDrawOp.Path(path) = surd {
+        assert_msg(path.kind == MathPathKind.RadicalSurd, "radical vector path")
+        near(path.x, 2.5, "degree kern after")
+        near(path.y, bar.y, "surd aligns with overbar")
+        assert_msg(path.command_count() > 6, "radical path includes its hook")
+    } else { assert_msg(false, "expected radical path") }
+
+    let cramped = layout_math(parse_math("sqrt(x^2)", arena), 10.0, arena)
+    near(glyph(cramped, "x").y - glyph(cramped, "2").y, 3.4, "radicand style is cramped")
+}
+
+fn check_matrices() {
+    let arena = ArenaMgr.create(TEST_ARENA_BUDGET)
+    defer arena.destroy()
+    let display = layout_math(parse_math("$$\\begin{matrix}i & b\\\\ W & d\\end{matrix}$$", arena), 10.0, arena)
+    let inline = layout_math(parse_math("mat(i, b; W, d)", arena), 10.0, arena)
+    near(display.box.w, 18.3, "matrix width is sum of column maxima and a gap")
+    near(display.box.baseline, 13.8, "matrix is centered on math axis")
+    near(display.box.height(), 22.6, "matrix includes display stack gap")
+    near(inline.box.height(), 20.2, "matrix includes the smaller inline stack gap")
+    let i = glyph(display, "i")
+    let w = glyph(display, "W")
+    let b = glyph(display, "b")
+    let d = glyph(display, "d")
+    near(i.x, 2.5, "narrow cell is centered")
+    near(w.x, 0.0, "widest cell starts at column edge")
+    near(b.x, 12.8, "second column x")
+    near(d.x, b.x, "align successive rows by column")
+    near(i.y, b.y, "first row common baseline")
+    near(w.y, d.y, "second row common baseline")
+    near(d.y - d.ascent - (b.y + b.descent), 4.2, "display stack gap")
+    assert_box_bounds(display)
+
+    let ragged = layout_math(parse_math("mat(i, b, c; W)", arena), 10.0, arena)
+    assert_eq(ragged.op_count(), 4)
+    assert_box_bounds(ragged)
+    let cases = layout_math(parse_math("cases(i, b; W, d)", arena), 10.0, arena)
+    near(glyph(cases, "i").x, glyph(cases, "W").x, "cases columns left-align")
+    assert_box_bounds(cases)
+}
+
+fn check_delimiters() {
+    let arena = ArenaMgr.create(TEST_ARENA_BUDGET)
+    defer arena.destroy()
+    let parsed = parse_math("$$\\left(\\begin{matrix}a&b\\\\c&d\\end{matrix}\\right)$$", arena)
+    let layout = layout_math(parsed, 10.0, arena)
+    let mut tops = 0
+    let mut bottoms = 0
+    let mut extenders = 0
+    let mut i = 0
+    while i < layout.op_count() {
+        let op = layout.op(i) ?? { assert_msg(false, "draw op"); return }
+        if let MathDrawOp.Path(path) = op {
+            if path.kind == MathPathKind.DelimiterTop {
+                tops += 1
+                near(path.y, 0.0, "stretched delimiter begins at box top")
+            } else if path.kind == MathPathKind.DelimiterBottom {
+                bottoms += 1
+            }
+            if let Some(MathPathCommand.CubicTo(_, _, _)) = path.command(1) {
+                assert_eq(path.command_count(), 5)
+            } else { assert_msg(false, "curved delimiter uses a cubic path") }
+        } else if let MathDrawOp.Rule(rule) = op {
+            assert_msg(rule.h > 10.0 * rule.w, "vertical extender")
+            near(rule.y + rule.h / 2.0, layout.box.baseline - 2.5, "extender centered on axis")
+            extenders += 1
+        }
+        i += 1
+    }
+    assert_eq(tops, 2)
+    assert_eq(bottoms, 2)
+    assert_eq(extenders, 2)
+    assert_box_bounds(layout)
+
+    let bars = layout_math(parse_math("\\left|\\frac{a}{b}\\right.", arena), 10.0, arena)
+    assert_eq(bars.op_count(), 4)
+    let left = rule_at(bars, 3)
+    near(left.y, 0.0, "left bar begins at top")
+    near(left.h, bars.box.height(), "left bar spans the full height")
+    assert_box_bounds(bars)
+}
+
+fn custom_measure(text: String) -> MathGlyphMetrics {
+    let advance = if text == "w" { 0.9 } else { 0.5 }
+    return MathGlyphMetrics { advance: advance, ascent: 0.7, descent: 0.2, italic_correction: 0.1 }
+}
+
+fn check_font_metrics() {
+    let arena = ArenaMgr.create(TEST_ARENA_BUDGET)
+    defer arena.destroy()
+    let mut metrics = MathMetrics.defaults()
+    metrics.script_scale = 0.7
+    metrics.scriptscript_scale = 0.45
+    metrics.axis_height = 0.32
+    metrics.fraction_rule_thickness = 0.1
+    let parsed = parse_math("$w_i^{a^b}$", arena)
+    let first = layout_math_with_font(parsed.root, parsed.mode, 10.0, metrics, custom_measure, arena)
+    let second = layout_math_with_font(parsed.root, parsed.mode, 10.0, metrics, custom_measure, arena)
+    near(first.box.w, second.box.w, "same metrics and AST give the same width")
+    near(first.box.baseline, second.box.baseline, "same metrics and AST give the same baseline")
+    assert_eq(first.op_count(), second.op_count())
+    near(glyph(first, "w").advance, 9.0, "use supplied shaped advance")
+    near(glyph(first, "i").x, 9.0, "subscript starts at shaped advance")
+    near(glyph(first, "a").x, 10.0, "superscript uses italic correction")
+    near(glyph(first, "a").size, 7.0, "custom script scale")
+    near(glyph(first, "b").size, 4.5, "custom scriptscript scale")
+    assert_box_bounds(first)
+
+    let fraction = parse_math("a/b", arena)
+    let box = layout_math_with_metrics(fraction.root, fraction.mode, 10.0, metrics, arena)
+    let bar = rule_at(box, 2)
+    near(bar.h, 1.0, "custom fraction rule thickness")
+    near(box.box.baseline - (bar.y + bar.h / 2.0), 3.2, "custom axis height")
+    assert_box_bounds(box)
+    let zero = layout_math(fraction, 0.0, arena)
+    assert_eq(zero.op_count(), 0)
+    near(zero.box.height(), 0.0, "zero-size layout")
+}
+
+fn check_allocation_scope() {
+    let domain = TestDomain.create(19)
+    defer domain.destroy()
+    let mut cycle = 0
+    while cycle < 64 {
+        let arena = ArenaMgr.create(TEST_ARENA_BUDGET)
+        let parsed = parse_math("$$\\begin{pmatrix}a&\\frac{b}{c}\\\\d&e\\end{pmatrix}$$", arena)
+        assert_eq(parsed.diagnostic_count(), 0)
+        let layout = layout_math(parsed, 12.0, arena)
+        assert_msg(layout.op_count() > 0, "math layout emits draw operations")
+        assert_msg(arena.used() > 0, "scoped results allocate from the arena")
+        arena.destroy()
+        assert_msg(domain.audit(), "math cycle leaked allocations")
+        cycle += 1
+    }
+}
+
+fn checked_measure(text: String) -> MathGlyphMetrics {
+    assert_msg(is_valid_utf8(text), "glyph measurement received malformed UTF-8")
+    return MathGlyphMetrics { advance: 0.5, ascent: 0.7, descent: 0.2, italic_correction: 0.0 }
+}
+
+fn check_malformed_utf8() {
+    let arena = ArenaMgr.create(TEST_ARENA_BUDGET)
+    defer arena.destroy()
+    let source = "$a" + byte_slice("α", 0, 1) + "b$"
+    let parsed = parse_math(source, arena)
+    assert_msg(has_diagnostic(parsed, MathDiagnosticKind.InvalidToken, 2, 3),
+        "malformed token keeps its original byte span")
+    assert_eq(parsed.root.child_count(), 3)
+    assert_eq(child(parsed.root, 0, MathNodeKind.Glyph).text(), "a")
+    let hole = child(parsed.root, 1, MathNodeKind.Hole)
+    assert_eq(hole.span().start, 2)
+    assert_eq(hole.span().end, 3)
+    assert_eq(child(parsed.root, 2, MathNodeKind.Glyph).text(), "b")
+
+    let layout = layout_math_with_font(parsed.root, parsed.mode, 10.0, MathMetrics.defaults(),
+        checked_measure, arena)
+    assert_eq(layout.op_count(), 2)
+    assert_box_bounds(layout)
+}
+
+fn check_malformed_environment_names() {
+    let arena = ArenaMgr.create(TEST_ARENA_BUDGET)
+    defer arena.destroy()
+    let invalid = byte_slice("α", 0, 1)
+
+    let opening_prefix = "$\\begin{ma"
+    let opening = parse_math(opening_prefix + invalid + "trix}b$", arena)
+    let opening_invalid_at = byte_len(opening_prefix)
+    assert_eq(opening.diagnostic_count(), 1)
+    assert_msg(has_diagnostic(opening, MathDiagnosticKind.InvalidToken, opening_invalid_at, opening_invalid_at + 1),
+        "malformed opening name reports the invalid glyph span")
+    let _ = child(opening.root, 0, MathNodeKind.Hole)
+    assert_eq(child(opening.root, 1, MathNodeKind.Glyph).text(), "b")
+
+    let closing_prefix = "$\\begin{matrix}a\\end{ma"
+    let closing = parse_math(closing_prefix + invalid + "trix}b$", arena)
+    let closing_invalid_at = byte_len(closing_prefix)
+    assert_eq(closing.diagnostic_count(), 1)
+    assert_msg(has_diagnostic(closing, MathDiagnosticKind.InvalidToken, closing_invalid_at, closing_invalid_at + 1),
+        "malformed closing name reports the invalid glyph span")
+    let matrix = child(closing.root, 0, MathNodeKind.Matrix)
+    assert_eq(child(child(matrix, 0, MathNodeKind.MatrixRow), 0, MathNodeKind.Glyph).text(), "a")
+    assert_eq(child(closing.root, 1, MathNodeKind.Glyph).text(), "b")
+}
+
+fn check_nested_unclosed_matrix() {
+    let arena = ArenaMgr.create(TEST_ARENA_BUDGET)
+    defer arena.destroy()
+    let source = "$$\\begin{pmatrix}\\begin{matrix}a\\end{pmatrix}+b$$"
+    let parsed = parse_math(source, arena)
+    let missing_at = byte_len("$$\\begin{pmatrix}\\begin{matrix}a")
+    assert_eq(parsed.diagnostic_count(), 1)
+    assert_msg(has_diagnostic(parsed, MathDiagnosticKind.MissingToken, missing_at, missing_at),
+        "inner matrix reports its own missing closing token")
+
+    assert_eq(parsed.root.kind(), MathNodeKind.Sequence)
+    let delimited = child(parsed.root, 0, MathNodeKind.Delimited)
+    assert_eq(delimited.left_delimiter(), "(")
+    assert_eq(delimited.right_delimiter(), ")")
+    let matrix = child(delimited, 0, MathNodeKind.Matrix)
+    let row = child(matrix, 0, MathNodeKind.MatrixRow)
+    let inner = child(row, 0, MathNodeKind.Matrix)
+    assert_eq(child(child(inner, 0, MathNodeKind.MatrixRow), 0, MathNodeKind.Glyph).text(), "a")
+    assert_eq(child(parsed.root, 2, MathNodeKind.Glyph).text(), "b")
+
+    let complete = parse_math("$$\\begin{pmatrix}\\begin{matrix}a\\end{matrix}\\end{pmatrix}$$", arena)
+    assert_eq(complete.diagnostic_count(), 0)
+    assert_eq(complete.root.right_delimiter(), ")")
+}
+
+fn check_nonfinite_layout() {
+    let arena = ArenaMgr.create(TEST_ARENA_BUDGET)
+    defer arena.destroy()
+    let parsed = parse_math("abcdefgh", arena)
+    let layout = layout_math(parsed, 1e308, arena)
+    assert_eq(layout.op_count(), 0)
+    assert_eq(layout.box.w, 0.0)
+    assert_eq(layout.box.ascent, 0.0)
+    assert_eq(layout.box.descent, 0.0)
+    assert_eq(layout.box.baseline, 0.0)
+}
+
+fn tall_measure(_text: String) -> MathGlyphMetrics {
+    return MathGlyphMetrics { advance: 0.5, ascent: 1.0, descent: 1.0, italic_correction: 0.0 }
+}
+
+fn check_box_height_overflow() {
+    let arena = ArenaMgr.create(TEST_ARENA_BUDGET)
+    defer arena.destroy()
+    let parsed = parse_math("x", arena)
+    let metrics = MathMetrics.defaults()
+    let finite = layout_math_with_font(parsed.root, parsed.mode, 8e307, metrics, tall_measure, arena)
+    assert_eq(finite.op_count(), 1)
+    assert_eq(finite.box.height(), 1.6e308)
+
+    let overflow = layout_math_with_font(parsed.root, parsed.mode, 1e308, metrics, tall_measure, arena)
+    assert_msg(overflow.op_count() == 0, "overflow in ascent plus descent clears the draw list")
+    assert_eq(overflow.box.w, 0.0)
+    assert_eq(overflow.box.height(), 0.0)
+}
+
+fn assert_point(layout: MathLayout, x: f64, y: f64) {
+    let pad = 0.000001
+    assert_msg(x >= -pad && x <= layout.box.w + pad, "point within layout width")
+    assert_msg(y >= -pad && y <= layout.box.height() + pad, "point within layout height")
+}
+
+fn assert_path_point(layout: MathLayout, path: MathPath, point: MathPoint) {
+    assert_point(layout, path.x + point.x, path.y + point.y)
+}
+
+fn assert_path_bounds(layout: MathLayout, path: MathPath) {
+    let mut i = 0
+    while i < path.command_count() {
+        let control = path.command(i) ?? { assert_msg(false, "path command"); return }
+        match control {
+            MathPathCommand.MoveTo(point) => {
+                assert_eq(i, 0)
+                assert_path_point(layout, path, point)
+            },
+            MathPathCommand.LineTo(point) => assert_path_point(layout, path, point),
+            MathPathCommand.CubicTo(a, b, c) => {
+                assert_path_point(layout, path, a)
+                assert_path_point(layout, path, b)
+                assert_path_point(layout, path, c)
+            },
+            MathPathCommand.Close => assert_eq(i, path.command_count() - 1),
+        }
+        i += 1
+    }
+}
+
+fn assert_box_bounds(layout: MathLayout) {
+    near(layout.box.baseline, layout.box.ascent, "baseline distance from the top equals ascent")
+    assert_msg(layout.box.w >= 0.0 && layout.box.ascent >= 0.0 && layout.box.descent >= 0.0, "nonnegative box")
+    let mut i = 0
+    while i < layout.op_count() {
+        let op = layout.op(i) ?? { assert_msg(false, "draw op"); return }
+        match op {
+            MathDrawOp.GlyphRun(run) => {
+                assert_point(layout, run.x, run.y - run.ascent)
+                assert_point(layout, run.x + run.advance, run.y + run.descent)
+            },
+            MathDrawOp.Rule(rule) => {
+                assert_point(layout, rule.x, rule.y)
+                assert_point(layout, rule.x + rule.w, rule.y + rule.h)
+            },
+            MathDrawOp.Path(path) => assert_path_bounds(layout, path),
+        }
+        i += 1
+    }
+}

@@ -1,0 +1,141 @@
+//! Immutable Markdown notation anchors for editor presentation.
+
+package x.text.engine
+
+import std.collections.{Vec}
+import x.text.doc.{Document, NodeId}
+import x.text.rules.{GhostMode, NotationGhost, TextRange}
+
+pub struct AnchoredGhost {
+    pub block_id: NodeId,
+    pub notation: NotationGhost,
+}
+
+pub struct Ghosts {
+    items: Option[Vec[AnchoredGhost]],
+}
+
+impl Ghosts {
+    pub fn empty() -> Ghosts { return Ghosts { items: None } }
+
+    pub fn count(self) -> i64 {
+        let items = self.items ?? { return 0 }
+        return items.len()
+    }
+
+    pub fn get(self, index: i64) -> Option[AnchoredGhost] {
+        let items = self.items ?? { return None }
+        return items.get(index)
+    }
+
+    pub fn equals(self, other: Ghosts) -> bool {
+        if self.items == other.items { return true }
+        let left = self.items ?? { return false }
+        let right = other.items ?? { return false }
+        return ghost_items_equal(left, right)
+    }
+
+    // The visibility preference is a view query, so changing it needs no edit.
+    pub fn visible_at(self, id: NodeId, mode: GhostMode, interaction: TextRange) -> Vec[NotationGhost] {
+        let visible = Vec[NotationGhost].create()
+        let items = self.items ?? { return visible }
+        for item in items {
+            if item.block_id.equals(id) && item.notation.visible(mode, interaction) { visible.push(item.notation) }
+        }
+        return visible
+    }
+
+    fn append(self, id: NodeId, notation: Vec[NotationGhost]) -> Ghosts {
+        if notation.is_empty() { return self }
+        let next = match self.items {
+            Some(items) => items.clone(),
+            None => Vec[AnchoredGhost].with_capacity(notation.len()),
+        }
+        for ghost in notation { next.push(AnchoredGhost { block_id: id, notation: ghost }) }
+        return Ghosts { items: Some(next) }
+    }
+
+    // Insertions give anchors left affinity. Replacement invalidates anchors
+    // touching the replaced range, including its endpoints.
+    fn replacing(self, id: NodeId, range: TextRange, length: i64) -> Ghosts {
+        if range.start == range.end && length == 0 { return self }
+        let items = self.items ?? { return self }
+        let next = Vec[AnchoredGhost].with_capacity(items.len())
+        for item in items {
+            let mut updated = item
+            if item.block_id.equals(id) {
+                let offset = item.notation.offset
+                if range.start != range.end && offset >= range.start && offset <= range.end { continue }
+                if offset > range.end { updated.notation.offset = offset + length - (range.end - range.start) }
+            }
+            next.push(updated)
+        }
+        return self.finish(next)
+    }
+
+    fn splitting(self, id: NodeId, right: NodeId, offset: i64) -> Ghosts {
+        let items = self.items ?? { return self }
+        let next = Vec[AnchoredGhost].with_capacity(items.len())
+        for item in items {
+            let mut updated = item
+            if item.block_id.equals(id) && item.notation.offset >= offset {
+                updated.block_id = right
+                updated.notation.offset -= offset
+            }
+            next.push(updated)
+        }
+        return self.finish(next)
+    }
+
+    fn joining(self, left: NodeId, right: NodeId, offset: i64) -> Ghosts {
+        let items = self.items ?? { return self }
+        let next = Vec[AnchoredGhost].with_capacity(items.len())
+        for item in items {
+            let mut updated = item
+            if item.block_id.equals(right) {
+                updated.block_id = left
+                updated.notation.offset += offset
+            }
+            next.push(updated)
+        }
+        return self.finish(next)
+    }
+
+    fn retain_unchanged_inline(self, before: Document, after: Document) -> Ghosts {
+        let items = self.items ?? { return self }
+        let next = Vec[AnchoredGhost].with_capacity(items.len())
+        for item in items {
+            let old = before.block(item.block_id) ?? { continue }
+            let current = after.block(item.block_id) ?? { continue }
+            if old.inline().equals(current.inline()) { next.push(item) }
+        }
+        return self.finish(next)
+    }
+
+    fn finish(self, next: Vec[AnchoredGhost]) -> Ghosts {
+        if let Some(items) = self.items {
+            if ghost_items_equal(items, next) {
+                next.destroy()
+                return self
+            }
+        }
+        if next.is_empty() {
+            next.destroy()
+            return Ghosts.empty()
+        }
+        return Ghosts { items: Some(next) }
+    }
+}
+
+fn ghost_items_equal(left: Vec[AnchoredGhost], right: Vec[AnchoredGhost]) -> bool {
+    if left.len() != right.len() { return false }
+    let mut index = 0
+    while index < left.len() {
+        let a = left[index]
+        let b = right[index]
+        if !a.block_id.equals(b.block_id) || a.notation.offset != b.notation.offset ||
+            a.notation.marker != b.notation.marker { return false }
+        index += 1
+    }
+    return true
+}
