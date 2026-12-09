@@ -39,7 +39,7 @@ removed when the suite finishes. The Python entry point disables bytecode
 generation so a passing run leaves the worktree clean.
 
 Set `KOVA_CORE_ROOT` to a Kova checkout to render the core-format
-`std/unicode/{properties,text}/tables.keel` modules from this vendored
+`std/unicode/{properties,text}/tables.kova` modules from this vendored
 pipeline and compare them byte-for-byte. Set `KOVA_CORE_REQUIRE_MATCH=1` to
 turn a stale core checkout into a test failure. Neither variable is needed for
 standalone runs.

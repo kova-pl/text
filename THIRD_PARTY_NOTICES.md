@@ -21,10 +21,10 @@ UCD file's byte size and SHA-256 digest.
 The following runtime data files are generated from the Unicode 17.0.0
 Character Database:
 
-- [`x/text/rules/grapheme_data.keel`](./x/text/rules/grapheme_data.keel)
-- [`x/text/rules/spacing_data.keel`](./x/text/rules/spacing_data.keel)
-- [`x/text/rules/tag_data.keel`](./x/text/rules/tag_data.keel)
-- [`x/text/rules/word_data.keel`](./x/text/rules/word_data.keel)
+- [`x/text/rules/grapheme_data.kova`](./x/text/rules/grapheme_data.kova)
+- [`x/text/rules/spacing_data.kova`](./x/text/rules/spacing_data.kova)
+- [`x/text/rules/tag_data.kova`](./x/text/rules/tag_data.kova)
+- [`x/text/rules/word_data.kova`](./x/text/rules/word_data.kova)
 
 Copyright © 1991-2026 Unicode, Inc.
 

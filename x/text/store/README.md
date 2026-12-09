@@ -1,6 +1,6 @@
 # Notebook storage
 
-`x.text.store` uses the native `x.sqlite` adapter from keel-data and a SQLite
+`x.text.store` uses the native `x.sqlite` adapter from kova-pl/data and a SQLite
 library with FTS5 enabled. Open a local path with `Store.open`, or use
 `:memory:` for a transient notebook. Each store owns a connection. Serialize
 calls on that connection and close it when finished. Independent connections
@@ -55,6 +55,6 @@ new generation directory and returns its path for `Store.open`.
 
 ## Verification
 
-Run `bash tests/store/verify.sh` with `keelc` on `PATH`. For a source build,
+Run `bash tests/store/verify.sh` with `kova` on `PATH`. For a source build,
 the script stages `x.sql`, `x.sqlite`, and `x.columnar` when available from a
-sibling keel-data checkout. Set `KEEL_DATA_ROOT` when the checkout is elsewhere.
+sibling kova-pl/data checkout. Set `KOVA_DATA_ROOT` when the checkout is elsewhere.

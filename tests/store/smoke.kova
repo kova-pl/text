@@ -1,4 +1,4 @@
-//! End-to-end smoke entry point for keelc run.
+//! End-to-end smoke entry point for kova run.
 
 package tests.store
 

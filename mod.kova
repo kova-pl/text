@@ -1,0 +1,9 @@
+//! Local-first structured prose editor and multi-pane writing workspace in Pure Kova.
+
+pub const mod_info = Mod {
+    name: "kova_text",
+    version: "0.1.0",
+    kova: "0.4.5",
+    paths: ["x", "cmd", "tests", "mod.kova"],
+    capabilities: [.ffi, .unsafe],
+}
