@@ -71,3 +71,4 @@ Except as contained in this notice, the name of a copyright holder shall
 not be used in advertising or otherwise to promote the sale, use or other
 dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
+- `tools/editing-model/editing_model/unicode16.py` contains Unicode 16.0.0 UCD data (`Copyright © 1991-2026 Unicode, Inc.`).
